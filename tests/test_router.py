@@ -15,6 +15,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import route_agent  # noqa: E402
 import router  # noqa: E402
 
+# The developer's own machine must not change a result: no machine-wide rules, no linked machine, no tool folders.
+ISOLATED = pathlib.Path(tempfile.mkdtemp(prefix="isolated-"))
+os.environ[router.MACHINE_ENV] = str(ISOLATED / "machine")
+os.environ["CLAUDE_CONFIG_DIR"] = str(ISOLATED / "claude")
+(ISOLATED / "claude").mkdir()
+os.environ.pop("CODEX_HOME", None)
 CFG = router.load_config(pathlib.Path("/nonexistent"))
 failures = 0
 
@@ -887,6 +893,503 @@ def main() -> int:
         wrote = collect_reports.main(["--posts", str(posts_file), "--out", str(out_dir / "data"), "--repo", "o/r"])
     check(bad_repo == 2 and wrote == 0 and json.loads((out_dir / "data" / "savings.json").read_text(encoding="utf-8"))["total"]["reports"] == 3
           and (out_dir / "data" / "SAVINGS.md").read_text(encoding="utf-8") == pg, "the collector writes the page and the numbers to a folder")
+
+    print("== link: every project on this machine, and the user's other AI tools")
+    import re as _re
+
+    def tree(root: pathlib.Path, skip: str = "") -> Dict[str, Any]:
+        """Every folder and file under root, with each file's bytes."""
+        out: Dict[str, Any] = {}
+        for p in sorted(root.rglob("*")):
+            rel = p.relative_to(root).as_posix()
+            if skip and (rel == skip or rel.startswith(skip + "/")):
+                continue
+            out[rel] = p.read_bytes() if p.is_file() else "<dir>"
+        return out
+
+    def new_home(*dirs: str) -> pathlib.Path:
+        h = pathlib.Path(tempfile.mkdtemp(prefix="link-")) / "my home"   # a space, as in many real home folders
+        h.mkdir()
+        for d in dirs:
+            (h / d).mkdir(parents=True)
+        return h.resolve()
+
+    def env_of(h: pathlib.Path) -> Dict[str, str]:
+        return {router.MACHINE_ENV: str(h / ".model-effort-router")}
+
+    def lk(h: pathlib.Path, apply: bool = False, cfg: Any = None, **kw: Any) -> Dict[str, Any]:
+        kw.setdefault("windows", False)   # test 20 checks the Windows shapes on every system
+        return router.link_run(cfg or CFG, apply, home=h, env=env_of(h), **kw)
+
+    @contextlib.contextmanager
+    def environ(**kv: Any) -> Any:
+        old = {k: os.environ.get(k) for k in kv}
+        try:
+            for k, v in kv.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = str(v)
+            yield
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def said_by(plan: Dict[str, Any]) -> str:
+        return "\n".join(router.link_lines(plan))
+
+    def hook_out(event: Any, args: Any = None) -> Any:
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin, sys.stdout = io.StringIO(event if isinstance(event, str) else json.dumps(event)), io.StringIO()
+        try:
+            code = route_agent.main(args or [])
+            return code, sys.stdout.getvalue()
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+
+    ALL = (".claude", ".codex", ".gemini/config", ".agents")
+
+    # 1. the plan writes nothing, and neither the plan nor the apply starts a program or opens a connection
+    h1 = new_home(*ALL)
+    (h1 / ".codex" / "AGENTS.md").write_bytes(b"My own Codex rules.\n")
+    before = tree(h1)
+    called: list = []
+    orig_run, orig_open = router.subprocess.run, router.urllib.request.urlopen
+    router.subprocess.run = lambda *a, **k: called.append(a)   # type: ignore[assignment]
+    router.urllib.request.urlopen = lambda *a, **k: called.append(a)   # type: ignore[assignment]
+    try:
+        p1 = lk(h1, experimental=True)
+        same = tree(h1) == before
+        a1 = lk(h1, True, experimental=True)
+    finally:
+        router.subprocess.run, router.urllib.request.urlopen = orig_run, orig_open
+    check(same and not p1["apply"] and "Nothing has been written" in said_by(p1), "link without --apply writes nothing: the folder tree is the same")
+    check(router.link_ok(a1) and called == [], "link --apply starts no program and opens no connection", called)
+    leftovers = [p for p in h1.rglob("*.tmp")]
+    check(leftovers == [], "every write goes through a temporary file and a rename: none is left behind", leftovers)
+    st_plan = [s["path"] for t in p1["tools"] for s in t["steps"]]
+    st_done = [s["path"] for t in a1["tools"] for s in t["steps"]]
+    check(st_plan == st_done and all(pathlib.Path(p).exists() for p in st_done),
+          "the plan and the apply are the same list of steps", (st_plan, st_done))
+    m1 = h1 / ".model-effort-router"
+    man1 = json.loads((m1 / router.MANIFEST).read_text(encoding="utf-8"))
+    kinds = {e["kind"] for e in man1["written"]}
+    check(all(set(e) >= {"tool", "kind", "path", "sha256", "created"} for e in man1["written"])
+          and {"file", "block", "hook", "skill", "copy", "folder"} <= kinds
+          and all((m1 / f).is_file() for f in router.MACHINE_FILES) and (m1 / "README.md").is_file(),
+          "link.json lists tool, kind, path, hash and whether link made it; the machine's copy is complete", kinds)
+    bk = list((m1 / "backups").iterdir())
+    check(len(bk) == 1 and bk[0].read_bytes() == b"My own Codex rules.\n",
+          "before the first change to a file that was there, a copy goes to backups/ in the machine's folder", bk)
+
+    # 2. only the tools that are found are linked; the others are one line each
+    h2 = new_home(".claude")
+    a2 = lk(h2, True)
+    lines2 = router.link_lines(a2)
+    missing = [ln for ln in lines2 if "not installed" in ln]
+    check(router.link_ok(a2) and len(missing) == 3 and all(ln.count("\n") == 0 for ln in missing)
+          and not (h2 / ".codex").exists() and not (h2 / ".agents").exists()
+          and (h2 / ".claude" / "rules" / "model-effort-router.md").is_file(),
+          "--apply links only the tools it finds; each one that is not installed is one short line", lines2)
+    h0 = new_home()
+    a0 = lk(h0, True)
+    check(router.link_ok(a0) and list(h0.iterdir()) == [] and "No tool was found" in said_by(a0),
+          "with no tool at all nothing is written, not even the machine's copy")
+
+    # 3. Claude Code without the plugin: two hooks in the user settings, the rest kept, the full path in quotes
+    h3 = new_home(".claude")
+    mine3 = {"permissions": {"allow": ["Bash(ls)"]}, "model": "opus",
+             "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}]}}
+    (h3 / ".claude" / "settings.json").write_text(json.dumps(mine3, indent=4), encoding="utf-8")
+    lk(h3, True)
+    s3 = json.loads((h3 / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    script3 = router.posix(h3 / ".model-effort-router" / "scripts" / "route_agent.py")
+    cmds3 = [h["command"] for g in s3["hooks"]["PreToolUse"] for h in g["hooks"]]
+    check(s3["permissions"] == mine3["permissions"] and s3["model"] == "opus" and "echo mine" in cmds3
+          and sum(f'"{script3}"' in c for c in cmds3) == 1 and f'"{script3}"' in s3["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+          and s3["hooks"]["SessionStart"][0]["matcher"] == "startup" and " " in script3,
+          "Claude Code: two hooks in the user settings, other settings kept, the full path in double quotes", s3)
+    t3 = tree(h3)
+    lk(h3, True)
+    check(tree(h3) == t3, "a second --apply changes nothing: the same bytes everywhere")
+    check(router.machine_linked({}, h3, CFG) == (h3 / ".model-effort-router"), "the machine counts as linked once its hooks are in the settings")
+
+    # 4. Claude Code with the plugin on for the whole machine: no hooks, earlier ones taken out, rules still written
+    s3["enabledPlugins"] = {router.PLUGIN_ID: True}
+    (h3 / ".claude" / "settings.json").write_text(json.dumps(s3, indent=2), encoding="utf-8")
+    a4 = lk(h3, True)
+    s4 = json.loads((h3 / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    check(router.link_ok(a4) and not router._has_hooks(s4, script3) and "echo mine" in json.dumps(s4)
+          and (h3 / ".claude" / "rules" / "model-effort-router.md").is_file() and "plugin is on for the whole machine" in said_by(a4)
+          and router.machine_linked({}, h3, CFG) is None,
+          "with the plugin on for the whole machine: no hooks, the earlier ones taken out, the rules file still there", s4)
+    h4 = new_home(".claude")
+    (h4 / ".claude" / "settings.json").write_text(json.dumps({"enabledPlugins": {router.PLUGIN_ID: True}}), encoding="utf-8")
+    lk(h4, True)
+    check(json.loads((h4 / ".claude" / "settings.json").read_text(encoding="utf-8")) == {"enabledPlugins": {router.PLUGIN_ID: True}},
+          "and on a machine where the plugin was on from the start, the settings are not touched")
+
+    # 5. a settings file that is not valid JSON: left alone, reported, the other tools linked, exit 1
+    h5 = new_home(".claude", ".codex")
+    (h5 / ".claude" / "settings.json").write_text("{broken", encoding="utf-8")
+    a5 = lk(h5, True)
+    text5 = said_by(a5)
+    check((h5 / ".claude" / "settings.json").read_text(encoding="utf-8") == "{broken" and not router.link_ok(a5)
+          and "Claude Code: NOT linked" in text5 and "not valid JSON" in text5
+          and not (h5 / ".claude" / "rules").exists() and (h5 / ".codex" / "AGENTS.md").is_file(),
+          "invalid settings: left byte for byte, reported, the other tools still linked", text5)
+    with environ(HOME=h5, USERPROFILE=h5, CLAUDE_CONFIG_DIR=None, CODEX_HOME=None, **{router.MACHINE_ENV: h5 / ".model-effort-router"}):
+        with contextlib.redirect_stdout(io.StringIO()) as buf5:
+            code5 = router.main(["link", "--apply"])
+    check(code5 == 1 and "Claude Code: NOT linked" in buf5.getvalue(), "and the command exits 1, naming the tool", buf5.getvalue())
+
+    # 6. one voice: exactly one copy routes each call (the table in route_agent.py)
+    h6 = new_home(".claude")
+    lk(h6, True)
+    m6 = h6 / ".model-effort-router"
+    team6 = pathlib.Path(tempfile.mkdtemp(prefix="team6-"))
+    router.share(team6)
+    plain6 = pathlib.Path(tempfile.mkdtemp(prefix="plain6-"))
+    agent = {"tool_name": "Agent", "session_id": "s", "tool_input": {"description": "Fix a typo", "prompt": "Fix the typo.",
+                                                                      "subagent_type": "general-purpose"}}
+    env6 = {**os.environ, "HOME": str(h6), "USERPROFILE": str(h6), "CLAUDE_CONFIG_DIR": str(h6 / ".claude"),
+            router.MACHINE_ENV: str(m6)}
+    env6.pop("CLAUDE_PROJECT_DIR", None)
+
+    def run_copy(script: pathlib.Path, cwd: pathlib.Path, env: Dict[str, str]) -> str:
+        return subprocess.run([sys.executable, str(script)], capture_output=True, text=True, env=env,
+                              input=json.dumps({**agent, "cwd": str(cwd)})).stdout
+
+    proj_script = team6 / ".claude" / "model-effort-router" / "scripts" / "route_agent.py"
+    mach_script = m6 / "scripts" / "route_agent.py"
+    unlinked = {**env6, "CLAUDE_CONFIG_DIR": str(ISOLATED / "claude")}
+    cells = {
+        "a project's copy, machine linked": '"model"' in run_copy(proj_script, team6, env6),
+        "a project's copy, machine not linked": '"model"' in run_copy(proj_script, team6, unlinked),
+        "the machine's copy, project carries a copy: silent": run_copy(mach_script, team6, env6) == "",
+        "the machine's copy, machine linked": '"model"' in run_copy(mach_script, plain6, env6),
+    }
+    saved_pd = os.environ.pop("CLAUDE_PROJECT_DIR", None)
+    try:
+        with environ(CLAUDE_CONFIG_DIR=h6 / ".claude"):
+            cells["the plugin, machine linked: silent"] = hook_out({**agent, "cwd": str(plain6)})[1] == ""
+            cells["the plugin, project carries a copy: silent"] = hook_out({**agent, "cwd": str(team6)})[1] == ""
+        cells["the plugin, neither: routes"] = '"model"' in hook_out({**agent, "cwd": str(plain6)})[1]
+    finally:
+        if saved_pd is not None:
+            os.environ["CLAUDE_PROJECT_DIR"] = saved_pd
+    check(all(cells.values()), "one voice: each cell of the table routes or stays silent as it should", cells)
+    check(router.shared_root(m6 / "scripts") is None and router.machine_copy_here(m6 / "scripts") == m6
+          and router.machine_copy_here(ROOT / "scripts") is None,
+          "the machine's copy is not taken for a project's copy, and the plugin is not taken for the machine's copy")
+
+    # 7. the machine's copy keeps rules and the log in the session's folder
+    p7 = pathlib.Path(tempfile.mkdtemp(prefix="sess7-"))
+    (p7 / ".claude").mkdir()
+    (p7 / ".claude" / "model-router.json").write_text(json.dumps({"ladder": [["haiku", "low"], ["sonnet", "high"]]}), encoding="utf-8")
+    out7 = run_copy(mach_script, p7, env6)
+    check('"model": "haiku"' in out7 and (p7 / ".claude" / "model-router-runs.jsonl").is_file()
+          and not list(m6.glob("**/*.jsonl")), "the machine's copy uses the session's rules and keeps the log there", out7)
+
+    # 8. Codex: the marked block
+    h8 = new_home(".codex")
+    lk(h8, True)
+    ag = (h8 / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+    check(ag.startswith(router.BLOCK_START + "\n" + router.BLOCK_NOTE + "\n") and ag.endswith(router.BLOCK_END + "\n")
+          and "score --tool codex" in ag, "Codex: a new AGENTS.md holds the marked block", ag)
+    h8b = new_home(".codex")
+    own8 = "# My rules\n\nUse tabs.\n"
+    (h8b / ".codex" / "AGENTS.md").write_text(own8, encoding="utf-8")
+    lk(h8b, True)
+    lk(h8b, True)
+    ag2 = (h8b / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+    check(ag2.startswith(own8 + "\n" + router.BLOCK_START) and ag2.count(router.BLOCK_START) == 1,
+          "an existing AGENTS.md keeps every byte, gets the block at the end after one empty line, once", ag2)
+    h8c = new_home(".codex")
+    (h8c / ".codex" / "AGENTS.override.md").write_text("Override.", encoding="utf-8")
+    a8c = lk(h8c, True)
+    ov = (h8c / ".codex" / "AGENTS.override.md").read_text(encoding="utf-8")
+    check(not (h8c / ".codex" / "AGENTS.md").exists() and ov.startswith("Override.\n\n" + router.BLOCK_START)
+          and "reads it instead of AGENTS.md" in said_by(a8c), "AGENTS.override.md gets the block when it exists, and the plan says why", ov)
+
+    # 9. the Codex hook: only with --experimental, in the documented shape, keeping hooks already there
+    p9 = lk(h8)
+    check(not (h8 / ".codex" / "hooks.json").exists() and "Add `--experimental` to include it" in said_by(p9)
+          and "has not been run in Codex" in said_by(p9), "without --experimental there is no Codex hook, and the plan says how to add it")
+    theirs = {"hooks": {"PreToolUse": [{"matcher": "shell", "hooks": [{"type": "command", "command": "echo theirs"}]}],
+                        "Stop": [{"hooks": [{"type": "command", "command": "echo stop"}]}]}}
+    (h8 / ".codex" / "hooks.json").write_text(json.dumps(theirs), encoding="utf-8")
+    a9 = lk(h8, True, experimental=True)
+    hj = json.loads((h8 / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+    ours9 = [g for g in hj["hooks"]["PreToolUse"] if g.get("matcher") == "spawn_agent|Agent"]
+    check(len(ours9) == 1 and ours9[0]["hooks"][0]["type"] == "command" and ours9[0]["hooks"][0]["timeout"] == 15
+          and ' --tool codex 2>/dev/null' in ours9[0]["hooks"][0]["command"] and hj["hooks"]["Stop"] == theirs["hooks"]["Stop"]
+          and theirs["hooks"]["PreToolUse"][0] in hj["hooks"]["PreToolUse"] and "type `/hooks` in Codex once" in said_by(a9),
+          "with --experimental: hooks.json gets one hook of the documented shape, the hooks there are kept, and the user is told to trust it", hj)
+
+    # 10. route_agent --tool codex
+    spawn = {"tool_name": "spawn_agent", "cwd": str(pathlib.Path(tempfile.mkdtemp(prefix="codex-"))), "session_id": "s",
+             "tool_use_id": "c1", "tool_input": {"message": "Fix the typo in the README.", "agent_type": "worker",
+                                                 "fork_context": False, "items": []}}
+    code10, out10 = hook_out(spawn, ["--tool", "codex"])
+    ans10 = json.loads(out10 or "{}").get("hookSpecificOutput", {})
+    up = ans10.get("updatedInput", {})
+    check(code10 == 0 and ans10.get("permissionDecision") == "allow" and up.get("reasoning_effort") == "low" and "model" not in up
+          and all(up.get(k) == v for k, v in spawn["tool_input"].items()),
+          "--tool codex: reasoning_effort set, permissionDecision allow, every argument kept, no model with the default ladder", ans10)
+    check(hook_out({**spawn, "tool_input": {**spawn["tool_input"], "model": "gpt-x"}}, ["--tool", "codex"])[1] == ""
+          and hook_out({**spawn, "tool_input": {**spawn["tool_input"], "reasoning_effort": "high"}}, ["--tool", "codex"])[1] == "",
+          "a Codex call that names its model or effort is left alone")
+    check(hook_out({**spawn, "tool_input": {"items": [{"type": "text"}]}}, ["--tool", "codex"])[1] == "", "a Codex call with no text is left alone")
+    check(hook_out("not json", ["--tool", "codex"]) == (0, "") and hook_out({**spawn, "tool_input": "x"}, ["--tool", "codex"]) == (0, ""),
+          "broken input prints nothing and exits 0")
+    check(hook_out({**spawn, "tool_name": "spawn_agent"}, [])[1] == "", "without --tool the hook is Claude Code's and does not touch spawn_agent")
+    rows10 = router.hook_rows(pathlib.Path(spawn["cwd"]) / CFG["hook"]["runs_log"])
+    check(rows10 and rows10[0]["tool"] == "codex" and "codex: session/low" in "\n".join(router.audit(pathlib.Path(spawn["cwd"]) / CFG["hook"]["runs_log"])),
+          "log rows say which tool they came from, and audit reads them", rows10)
+    rp10 = pathlib.Path(tempfile.mkdtemp(prefix="rep10-"))
+    (rp10 / ".claude").mkdir()
+    (rp10 / CFG["hook"]["runs_log"]).write_text(json.dumps({**rows10[0], "action": "routed"}) + "\n", encoding="utf-8")
+    _, loc10 = router.build_report(rp10, [rp10 / "none"], CFG, keep=False)
+    check(loc10["routed_starts"] == 0 and loc10["no_record"] == 0, "report never counts another tool's rows as Claude Code usage", loc10)
+    lines10, _ = router.status(rp10, CFG, env={})
+    check("Working: yes" in "\n".join(lines10), "status still reads a log that has such rows")
+
+    # 11. Antigravity
+    h11 = new_home(".gemini/config")
+    lk(h11, True)
+    front = CFG["tools"]["antigravity"]["rules"]["front"]
+    rule11 = (h11 / ".gemini" / "config" / "rules" / "model-effort-router.md").read_text(encoding="utf-8")
+    sk11 = h11 / ".gemini" / "config" / "skills" / "model-effort-router"
+    name11 = _re.search(r"^name: (.+)$", (sk11 / "SKILL.md").read_text(encoding="utf-8"), _re.M)
+    check(rule11.startswith(front) and front.startswith("---\ntrigger: always_on\n") and "--tool antigravity" in rule11
+          and sorted(x.name for x in sk11.iterdir()) == ["SKILL.md"] and name11 is not None and name11.group(1) == sk11.name,
+          "Antigravity: the rule starts with the front text exactly; the skill's name equals its folder", rule11[:120])
+
+    # 12. the shared skills folder: written once; a folder of that name that is not ours is left alone
+    h12 = new_home(".codex", ".agents")
+    p12 = lk(h12)
+    kinds12 = [(t["key"], s["kind"]) for t in p12["tools"] for s in t["steps"]]
+    a12 = lk(h12, True)
+    man12 = json.loads((h12 / ".model-effort-router" / router.MANIFEST).read_text(encoding="utf-8"))
+    check(("codex", "skill") in kinds12 and ("shared-skills", "same") in kinds12
+          and sum(e["kind"] == "skill" for e in man12["written"]) == 1 and "written once" in said_by(a12),
+          "two tools that name the shared skills folder: it is written once", kinds12)
+    h12b = new_home(".agents/skills/model-effort-router")
+    (h12b / ".agents" / "skills" / "model-effort-router" / "SKILL.md").write_text("someone else's", encoding="utf-8")
+    (h12b / ".agents" / "skills" / "model-effort-router" / "notes.txt").write_text("x", encoding="utf-8")
+    t12 = tree(h12b)
+    a12b = lk(h12b, True)
+    check(tree(h12b) == t12 and not router.link_ok(a12b) and "was not written by `link`" in said_by(a12b),
+          "a skill folder that link did not write is left alone and reported", said_by(a12b))
+
+    # 13. the texts: inside their limits once filled, no placeholder left
+    vals = {"python": "python3", "router": "/home/someone with a long name/.model-effort-router/scripts/router.py", "tool": "codex",
+            "tools": "`claude` in Claude Code, `codex` in Codex, `antigravity` in Antigravity"}
+    tpl = {n: (ROOT / router.TEMPLATES / n).read_text(encoding="utf-8") for n in ("claude-rules.md", "guided-rules.md", "skill.md")}
+    filled = {n: router.fill(t, vals) for n, t in tpl.items()}
+    desc = _re.search(r"^description: (.+)$", filled["skill.md"], _re.M)
+    check(len(filled["claude-rules.md"]) <= 800 and len(filled["guided-rules.md"]) <= 600
+          and len(filled["skill.md"].splitlines()) <= 60 and desc is not None and len(desc.group(1)) < 1024
+          and "name: model-effort-router\n" in filled["skill.md"],
+          "the texts are inside their limits once filled", {n: len(t) for n, t in filled.items()})
+    texts1 = [pathlib.Path(s.get("file") or s["path"]).read_text(encoding="utf-8") for t in a1["tools"] for s in t["steps"]
+              if s["kind"] in ("file", "block", "skill")]
+    check(all(not _re.search(r"\{(python|router|tool|tools|home)\}", x) for x in list(filled.values()) + texts1) and len(texts1) >= 5,
+          "no placeholder is left unfilled in any text link writes")
+
+    # 14. score --tool
+    def score_json(*args: str) -> Any:
+        with contextlib.redirect_stdout(io.StringIO()) as b:
+            code = router.main(["score", "--json", *args])
+        return code, (json.loads(b.getvalue()) if code == 0 else b.getvalue())
+
+    c14, j14 = score_json("--text", "Fix the typo. **Risk:** money", "--tool", "codex")
+    check(c14 == 0 and j14["tool"] == "codex" and j14["model"] is None and j14["effort"] == "high"
+          and j14["worker"] == 'codex exec -c model_reasoning_effort=high "<the task>"',
+          "score --tool codex: effort from Codex's own ladder, the model left as the session has it, and the worker command", j14)
+    c14b, j14b = score_json("--text", "Fix the typo. **Critical:** yes", "--tool", "antigravity")
+    check(c14b == 0 and j14b["model"] == "gemini-4-hydrogen-xhigh" and j14b["effort"] is None
+          and j14b["worker"] == 'agy -p "<the task>" --model gemini-4-hydrogen-xhigh', "score --tool antigravity: the model from its ladder", j14b)
+    with contextlib.redirect_stdout(io.StringIO()) as b14:
+        router.main(["score", "--text", "Fix it", "--tool", "codex"])
+    check("(as the session has it)" in b14.getvalue() and "worker: codex exec" in b14.getvalue(), "the text output shows null as (as the session has it)", b14.getvalue())
+    c_unk, t_unk = score_json("--text", "x", "--tool", "nosuch")
+    c_nol, t_nol = score_json("--text", "x", "--tool", "shared-skills")
+    check(c_unk == 2 and "no tool called" in t_unk and c_nol == 2 and "has no ladder" in t_nol and router.MACHINE_RULES in t_nol,
+          "an unknown tool, or a tool without a ladder, is refused with exit 2 and says where to add one", (t_unk, t_nol))
+    check([router.rung_on(k, 4, 2) for k in range(4)] == [0, 0, 1, 1] and [router.rung_on(k, 4, 6) for k in range(4)] == [0, 2, 3, 5]
+          and [router.rung_on(k, 4, 1) for k in range(4)] == [0, 0, 0, 0] and [router.rung_on(k, 2, 4) for k in range(2)] == [0, 3],
+          "rungs map by position: first to first, last to last, the ones between in proportion")
+    short = json.loads(json.dumps(CFG))
+    short["tools"]["codex"]["ladder"] = [[None, "medium"], ["gpt-big", "high"]]
+    check(router.tool_choice(router.score_text("x. **Critical:** yes", short), short, "codex") == ("gpt-big", "high")
+          and router.tool_choice(router.score_text("x", short), short, "codex") == (None, "medium"),
+          "a tool ladder of another length is matched by position")
+    wf = pathlib.Path(tempfile.mkdtemp(prefix="w14-")) / "t.md"
+    wf.write_text(task("S", 1), encoding="utf-8")
+    c_w, t_w = score_json(str(wf), "--tool", "codex", "--write")
+    check(c_w == 2 and "--write" in t_w and router.MARK not in wf.read_text(encoding="utf-8"), "--write is refused with --tool codex", t_w)
+    check(score_json("--text", "x", "--tool", "claude")[1]["worker"] == 'claude -p "<the task>" --model sonnet --effort medium',
+          "score --tool claude: the router's own ladder and Claude Code's worker command")
+
+    # 15. load_config: three layers; a machine file that sets one ladder leaves the rest of that tool's entry
+    mdir = pathlib.Path(tempfile.mkdtemp(prefix="mrules-"))
+    (mdir / router.MACHINE_RULES).write_text(json.dumps({"tools": {"codex": {"ladder": [[None, "medium"]]}},
+                                                          "risk": {"floor": 1}, "mechanical": {"enabled": True}}), encoding="utf-8")
+    pj = pathlib.Path(tempfile.mkdtemp(prefix="prules-")) / "model-router.json"
+    pj.write_text(json.dumps({"risk": {"floor": 3}}), encoding="utf-8")
+    three = router.load_config(pj, machine=mdir)
+    check(three["tools"]["codex"]["ladder"] == [[None, "medium"]] and three["tools"]["codex"]["hook"] == CFG["tools"]["codex"]["hook"]
+          and three["tools"]["codex"]["name"] == CFG["tools"]["codex"]["name"] and three["tools"]["claude"] == CFG["tools"]["claude"]
+          and three["risk"]["floor"] == 3 and three["risk"]["kinds"] == CFG["risk"]["kinds"] and three["mechanical"]["enabled"] is True,
+          "three layers: built in, the machine's file, the project's; one tool's field changes alone", three["tools"]["codex"])
+    check(router.load_config(pathlib.Path("/nonexistent"), machine=mdir)["risk"]["floor"] == 1, "the machine's file applies where a project sets nothing")
+    (mdir / router.MACHINE_RULES).write_text("{broken", encoding="utf-8")
+    try:
+        router.load_config(pj, machine=mdir)
+        named = ""
+    except ValueError as e:
+        named = str(getattr(e, "path", ""))
+    check(named.endswith(router.MACHINE_RULES), "a broken machine file is reported by its own name", named)
+    with environ(**{router.MACHINE_ENV: mdir}):
+        for short_file in ({"hook": {"assess": False}}, {"mechanical": {"enabled": True}}, {"budget": {"daily": 20}}):
+            (mdir / router.MACHINE_RULES).write_text(json.dumps(short_file), encoding="utf-8")
+            check('"model"' in hook_out({**agent, "cwd": str(plain6)})[1], f"the hook still routes with only {json.dumps(short_file)} in the machine's rules")
+        (mdir / router.MACHINE_RULES).unlink()
+
+    # 16. --remove: the tree is back as it was, except model-router.json and backups
+    h16 = new_home(*ALL)
+    keep16 = {"theme": "dark", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo bye"}]}]}}
+    (h16 / ".claude" / "settings.json").write_text(json.dumps(keep16, indent=4) + "\n", encoding="utf-8")
+    (h16 / ".codex" / "AGENTS.md").write_bytes(b"Mine.\n")
+    (h16 / ".codex" / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    t16 = tree(h16)
+    a16 = lk(h16, True, experimental=True)
+    m16 = h16 / ".model-effort-router"
+    (m16 / router.MACHINE_RULES).write_text('{"risk": {"floor": 3}}', encoding="utf-8")
+    run_copy(m16 / "scripts" / "route_agent.py", pathlib.Path(tempfile.mkdtemp(prefix="sess16-")),
+             {**env6, "HOME": str(h16), "CLAUDE_CONFIG_DIR": str(h16 / ".claude"), router.MACHINE_ENV: str(m16)})
+    with (h16 / ".codex" / "AGENTS.md").open("ab") as fh:
+        fh.write(b"Added later.\n")
+    ok16, said16 = router.link_remove(h16, env_of(h16))
+    t16b = tree(h16, skip=".model-effort-router")
+    exp16 = dict(t16)
+    exp16[".codex/AGENTS.md"] = b"Mine.\nAdded later.\n"
+    check(router.link_ok(a16) and ok16 and t16b == exp16,
+          "--remove: everything is back as it was; the user's text around the block and their later edit are kept",
+          [k for k in set(t16b) | set(exp16) if t16b.get(k) != exp16.get(k)])
+    check(sorted(x.name for x in m16.iterdir()) == ["backups", router.MACHINE_RULES]
+          and "model-router.json (your own rules" in "\n".join(said16),
+          "it keeps model-router.json and the backups, and says so", sorted(x.name for x in m16.iterdir()))
+    check(router.link_remove(h16, env_of(h16))[1][0].startswith("Nothing to remove"), "removing again: nothing to remove")
+    h16b = new_home(".claude")
+    lk(h16b, True)
+    rules16 = h16b / ".claude" / "rules" / "model-effort-router.md"
+    rules16.write_text("my own edit", encoding="utf-8")
+    (h16b / ".claude" / "rules" / "mine.md").write_text("mine", encoding="utf-8")
+    ok16b, said16b = router.link_remove(h16b, env_of(h16b))
+    check(ok16b and rules16.read_text(encoding="utf-8") == "my own edit" and (h16b / ".claude" / "rules" / "mine.md").is_file()
+          and "changed after `link` wrote it" in "\n".join(said16b),
+          "a file changed after linking is kept, and a folder holding other files stays", said16b)
+
+    # 17. status: who routes every project, the other tools, and both warnings
+    h17 = new_home(".claude", ".codex")
+    m17 = h17 / ".model-effort-router"
+    proj17 = pathlib.Path(tempfile.mkdtemp(prefix="st17-"))
+
+    def st17() -> str:
+        with environ(CLAUDE_CONFIG_DIR=None, CODEX_HOME=None, **{router.MACHINE_ENV: m17}):
+            return "\n".join(router.status(proj17, CFG, env={}, home=h17)[0])
+
+    s17a = st17()
+    lk(h17, True)
+    s17b = st17()
+    settings17 = h17 / ".claude" / "settings.json"
+    d17 = json.loads(settings17.read_text(encoding="utf-8"))
+    settings17.write_text(json.dumps({**d17, "enabledPlugins": {router.PLUGIN_ID: True}}), encoding="utf-8")
+    s17c = st17()
+    settings17.write_text(json.dumps({"enabledPlugins": {router.PLUGIN_ID: True}}), encoding="utf-8")
+    s17d = st17()
+    settings17.write_text(json.dumps(d17), encoding="utf-8")
+    rp17 = m17 / "scripts" / "router.py"
+    rp17.write_text(rp17.read_text(encoding="utf-8").replace(f'VERSION = "{router.VERSION}"', 'VERSION = "0.1.0"'), encoding="utf-8")
+    s17e = st17()
+    check("Every project: only where the plugin is on. `link --apply`" in s17a and "Other tools: none linked" in s17a,
+          "status before link: only where the plugin is on, with the command that changes it", s17a)
+    check("Every project: routed by this machine's copy" in s17b and "Other tools: Codex (guided)" in s17b and "WARNING" not in s17b,
+          "status after link: the machine's copy routes every project; the other tools with their level", s17b)
+    check("WARNING: its hooks are in" in s17c and "hand routing to the plugin" in s17c, "a warning when the machine's hooks and the whole-machine plugin are both there", s17c)
+    check("The plugin is on for the whole machine" in s17d, "the plugin on for the whole machine", s17d)
+    check("WARNING: this machine's copy" in s17e and "0.1.0, older than this " + router.VERSION in s17e and "link --apply" in s17e,
+          "a warning when the machine's copy is older than the version running", s17e)
+    check(not (ISOLATED / "machine").exists(), "status, the hook and the plugin never run link: nothing appears in the machine's folder")
+    shipped_cmds = json.dumps(json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8")))
+    check("link" not in shipped_cmds and "link_" not in (ROOT / "scripts" / "route_agent.py").read_text(encoding="utf-8"),
+          "the plugin's hooks and the hook script never call link")
+
+    # 18. the plugin's hooks.json is byte for byte what hook_commands() builds
+    hc = router.hook_commands("${CLAUDE_PLUGIN_ROOT}/scripts/route_agent.py")
+    built = {"description": "Route each subagent to a Claude model and effort chosen from its task (model-effort-router).",
+             "hooks": {"PreToolUse": [{"matcher": "Agent", "hooks": [{"type": "command", "command": hc["route"], "timeout": 15}]}],
+                       "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": hc["check"], "timeout": 10}]}]}}
+    check((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8") == json.dumps(built, indent=2) + "\n",
+          "hooks/hooks.json is still byte for byte what hook_commands() builds")
+
+    # 19. a home folder with a space: every hook command works
+    sh19 = shutil.which("sh")
+    if sh19 and os.name != "nt":
+        env19 = {**env6, "HOME": str(h1), "CLAUDE_CONFIG_DIR": str(h1 / ".claude"), router.MACHINE_ENV: str(m1)}
+        s1 = json.loads((h1 / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        c1 = json.loads((h1 / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+        route1 = s1["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        check1 = s1["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        codex1 = c1["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        cwd19 = tempfile.mkdtemp(prefix="sp19-")
+        r19 = subprocess.run([sh19, "-c", route1], capture_output=True, text=True, env=env19, input=json.dumps({**agent, "cwd": cwd19}))
+        k19 = subprocess.run([sh19, "-c", check1], capture_output=True, text=True, env=env19)
+        x19 = subprocess.run([sh19, "-c", codex1], capture_output=True, text=True, env=env19, input=json.dumps({**spawn, "cwd": cwd19}))
+        check(" " in route1 and r19.returncode == 0 and '"model"' in r19.stdout and k19.stdout == "" and k19.returncode == 0
+              and '"reasoning_effort"' in x19.stdout,
+              "with a space in the home folder, the Claude Code hooks and the Codex hook all run", (r19.stdout, k19.stdout, x19.stdout, x19.stderr))
+
+    # 20. Windows: no Codex hook, and `python` in the texts
+    h20 = new_home(".claude", ".codex")
+    p20 = lk(h20, experimental=True, windows=True)
+    texts20 = [s.get("text") or "" for t in p20["tools"] for s in t["steps"]]
+    check(not any(s["kind"] == "hook" and s["path"].endswith("hooks.json") for t in p20["tools"] for s in t["steps"])
+          and "not written on Windows" in said_by(p20) and any('python "' in x for x in texts20)
+          and not any("python3" in x for x in texts20 if "router.py" in x),
+          "on Windows the Codex hook is left out with the reason, and the texts say python", said_by(p20))
+
+    # 21. a settings file with the user's own characters keeps them as they are, and comes back byte for byte
+    h21 = new_home(".claude")
+    own21 = '{\n  "note": "café – ünïcode"\n}\n'.encode("utf-8")
+    (h21 / ".claude" / "settings.json").write_bytes(own21)
+    lk(h21, True)
+    wrote21 = (h21 / ".claude" / "settings.json").read_text(encoding="utf-8")
+    ok21, _ = router.link_remove(home=h21, env=env_of(h21))
+    check("café – ünïcode" in wrote21 and "\\u00e9" not in wrote21 and "route_agent.py" in wrote21
+          and ok21 and (h21 / ".claude" / "settings.json").read_bytes() == own21,
+          "a settings file keeps the user's own characters, and --remove puts it back byte for byte", wrote21[:200])
+
+    # 22. a plugin older than the first one that knows about `link` is named in the plan (both would route)
+    h22 = new_home(".claude/plugins")
+    (h22 / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {router.PLUGIN_ID: [{"scope": "project", "version": "0.9.0"}]}}), encoding="utf-8")
+    old22 = said_by(lk(h22))
+    (h22 / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {router.PLUGIN_ID: [{"scope": "project", "version": router.VERSION}]}}), encoding="utf-8")
+    new22 = said_by(lk(h22))
+    (h22 / ".claude" / "plugins" / "installed_plugins.json").write_text("not json", encoding="utf-8")
+    bad22 = lk(h22)
+    check("The plugin installed here is 0.9.0" in old22 and "claude plugin update" in old22
+          and "The plugin installed here" not in new22 and router.link_ok(bad22)
+          and router.older_plugin(h22 / "nowhere") == "",
+          "an older plugin is named in the plan; a current one, or a list that cannot be read, is not", old22)
 
     with contextlib.redirect_stdout(io.StringIO()) as buf:
         code = router.main(["status"])

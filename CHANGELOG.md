@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.0
+The router in every project on the machine, and as advice in the other AI tools a user pays for.
+- `link`: one command for the whole machine. Without `--apply` it prints the plan and writes nothing: each tool it found, each file it would write or change, the characters each standing text costs per session, and the tools it cannot link. `--apply` does it, `--tools claude,codex` limits it to some tools, `--json` prints the plan or the result as JSON, and `--remove` takes out everything it wrote.
+- This machine's copy: `link --apply` first puts the router in `~/.model-effort-router/` (or the folder in `MODEL_EFFORT_ROUTER_HOME`), a path that does not move. `link.json` there lists everything written, with a hash and whether `link` made the file. Before the first change to a file that was already there, a copy goes to `backups/` in that folder. Every write is a temporary file and a rename.
+- Claude Code (automatic): two hooks in `~/.claude/settings.json` that run the machine's copy, by its full path in quotes, and a rules file in `~/.claude/rules/`, which Claude Code loads in every project like `CLAUDE.md`. Your `CLAUDE.md` is never touched. When the plugin is on for the whole machine it already routes everywhere, so no hooks are written, and hooks an earlier `link` wrote are taken out.
+- One voice among three copies: a project's own copy always routes in its project; the machine's copy is silent where a project carries its own; the plugin is silent there and on a linked machine. A test runs each case.
+- Codex (guided): a marked block in `~/.codex/AGENTS.md` (in `AGENTS.override.md` when there is one, because Codex then reads only that) and a skill in `~/.agents/skills/`. With `--experimental`, also a hook in `~/.codex/hooks.json` that sets `reasoning_effort` on every agent Codex starts. That hook was built from Codex's documentation and source code and has never been run in Codex; it is not written on Windows.
+- Antigravity (guided): a rule in `~/.gemini/config/rules/` (with the `trigger: always_on` line it needs) and a skill in `~/.gemini/config/skills/`, read by the app, the IDE and `agy`.
+- The shared skills folder (on request): the skill in `~/.agents/skills/`, read by Copilot, Cursor, OpenCode, Amp, Zed, Junie, Devin Desktop and Gemini CLI. Written once, even when two tools name it. A folder of that name that `link` did not write is left alone.
+- The ChatGPT app and Perplexity cannot be linked: they have no rules file, hook, skills folder or command line an outside program can use. `link` says so.
+- `score --tool <key>`: the choice on that tool's own ladder, matched by position, and the command that starts a worker there. Codex gets an effort only: its plan pages contradict each other on which models a plan includes.
+- The tool facts live in the config, under `tools`, with the date they were checked (28 November 2026). The texts `link` writes are templates in `config/link/`.
+- Machine-wide rules: `~/.model-effort-router/model-router.json` is laid over the built-in rules, and a project's `.claude/model-router.json` over it. `tools` is merged one tool at a time, so a file that sets one tool's ladder changes only that.
+- `status` says who routes every project on the machine (the plugin, the machine's copy, or only where the plugin is on), which other tools are linked, and warns when the machine's copy is older than the version running or when its hooks and the whole-machine plugin are both there.
+- The hook's log rows say which tool they came from. `audit` and `status` read them; `report` counts only Claude Code's.
+- A settings or hooks file keeps your own characters as they are when `link` rewrites it. The plan warns when the plugin installed is older than this version: it does not know about `link`, and both would route.
+- Checked by running, on macOS on 28 November 2026: Claude Code 2.1.332 ran the machine's hook from a settings file and routed the subagent, and a fresh session saw the rules file; the Antigravity command line (agy 1.5.18) saw its rule and ran the router when asked which model a task needs.
+- Not checked: nothing was run in Codex, in the Antigravity app or IDE, or in the tools that read the shared skills folder. Windows and Linux were not tried.
+
 ## 0.9.0
 See what people save without collecting anything: a report you choose to post, and the router's own part measured apart.
 - `report`: prints a short anonymous summary of what was saved in a project, and a link that opens it as a ready-filled post in the repository's Discussions. Nothing is sent by itself: the text reaches GitHub when you open the link and is published when you press the button. `--copy` puts the text on the clipboard, `--open` opens the link, `--json` prints the numbers.

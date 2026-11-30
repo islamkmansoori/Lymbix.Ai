@@ -10,10 +10,22 @@ a call that already names its model or effort. Every decision is appended to `ho
 `router.py audit` reads back; when that file is first created inside a git repository, its name is added to
 `.git/info/exclude` so that it is never committed by accident (`keep_run_data_out_of_git`).
 
-The same file runs in two places: from the plugin, and from a project that carries its own copy (written by
-`router.py share`, so that a whole team is routed with nothing to install). When a project has its own copy, the
-plugin's hook stays silent there, so no subagent is routed or logged twice. With `budget.throttle` on, first attempts of ordinary tasks are capped once today's
-spend passes the throttle point; with `mechanical.enabled`, tasks that only run a tool go to the cheapest rung.
+The same file runs in three places, and exactly one of them routes a call (one voice):
+- a project's own copy (written by `router.py share`, so that a whole team is routed with nothing to install)
+  always routes in its project, and keeps its rules and its log at the project's root;
+- this machine's copy (written by `router.py link`, run by two hooks in the user's Claude Code settings) is silent
+  in a project that carries its own copy, and routes everywhere else;
+- the plugin is silent in a project that carries its own copy, and silent when the machine is linked (the machine
+  copy's route_agent.py exists and the user's Claude Code settings name it); otherwise it routes.
+The machine's copy and the plugin keep the rules and the log in the session's folder.
+
+`--tool <key>` runs the same code for another AI tool (for now Codex, behind `link --experimental`): the tool's
+`hook` entry in the config names its tool, its text fields and the fields that carry the model and effort, and the
+tool's ladder gives its own models. A call that names its model or effort already, or that has no text, is left
+alone. The budget cap and the assessor read and use Claude Code's own records, so they apply to Claude Code only.
+
+With `budget.throttle` on, first attempts of ordinary tasks are capped once today's spend passes the throttle
+point; with `mechanical.enabled`, tasks that only run a tool go to the cheapest rung.
 """
 from __future__ import annotations
 
@@ -21,60 +33,78 @@ import datetime
 import json
 import pathlib
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import router  # noqa: E402
 
 
 def decide(event: Dict[str, Any], cfg: Dict[str, Any], cwd: pathlib.Path,
-           env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
-    """The hook's answer, or None to leave the call alone. Also returns the log entry under '_log'."""
+           env: Optional[Dict[str, str]] = None, tool: str = "claude") -> Optional[Dict[str, Any]]:
+    """The hook's answer, or None to leave the call alone. Also returns the log entry under '_log'.
+
+    What the call looks like comes from the tool's `hook` entry in the config: the tool names it fires on, where
+    the subagent's type and text are, and which fields carry the model and the effort."""
     hk = cfg["hook"]
-    if not hk.get("enabled", True) or event.get("tool_name") not in ("Agent", "Task"):
+    facts = (router.tool_entry(cfg, tool) or {}).get("hook")
+    if not isinstance(facts, dict) or not hk.get("enabled", True) or event.get("tool_name") not in facts.get("tool_names", []):
         return None
     ti = dict(event.get("tool_input") or {})
-    kind = str(ti.get("subagent_type") or "")
+    model_key, effort_key = str(facts.get("model") or "model"), str(facts.get("effort") or "effort")
+    kind = str(ti.get(str(facts.get("agent_type") or "")) or "")
     entry: Dict[str, Any] = {"time": datetime.datetime.now().isoformat(timespec="seconds"),
                              "session": event.get("session_id", ""), "agent_type": kind,
-                             "description": str(ti.get("description") or "")[:120],
+                             "description": str(ti.get(str(facts.get("description") or "")) or "")[:120],
                              # the call's own id: `router.py report` finds the subagent's usage records by it
-                             "tool_use_id": str(event.get("tool_use_id") or "")}
+                             "tool_use_id": str(event.get("tool_use_id") or ""), "tool": tool}
     if kind in hk.get("skip_agent_types", []):
         return {"_log": {**entry, "action": "skipped (agent type)"}}
-    if hk.get("respect_explicit", True) and (ti.get("model") or ti.get("effort")):
-        return {"_log": {**entry, "action": "kept (explicit)", "model": ti.get("model"), "effort": ti.get("effort")}}
-    text = "\n\n".join(str(ti.get(k) or "") for k in ("description", "prompt"))
+    if hk.get("respect_explicit", True) and (ti.get(model_key) or ti.get(effort_key)):
+        return {"_log": {**entry, "action": "kept (explicit)", "model": ti.get(model_key), "effort": ti.get(effort_key)}}
+    fields: List[str] = list(facts.get("text") or [])
+    text = "\n\n".join(str(ti.get(k) or "") for k in fields)
+    if not text.strip():
+        return None                         # nothing to score: leave the call as it is
     repo = cwd if (cwd / ".git").exists() else None
-    mode = hk.get("assess")
+    mode = hk.get("assess") if facts.get("assess") else False
     want = mode is True or mode == "always" or (mode == "auto" and router.stated_size(router.task_body(text, cfg), [], cfg) == "?")
     est = router.assess(text, cfg, repo) if want else None
-    cap = router.budget_cap(cwd, cfg)
+    cap = router.budget_cap(cwd, cfg) if facts.get("budget_cap") else None
     r = router.score_text(text, cfg, repo=repo, assessed=est, cap=cap["rung"] if cap else None,
                           cap_reason=cap["reason"] if cap else "")
-    overrides = router.check_env(env)
-    out: Dict[str, Any] = {"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "updatedInput": {**ti, "model": r["model"], "effort": r["effort"]},
-    }}
-    if hk.get("permission_decision") in ("allow", "ask"):
+    model, effort = router.tool_choice(r, cfg, tool)
+    overrides = router.check_env(env) if tool == "claude" else []
+    updated = dict(ti)
+    if model is not None:
+        updated[model_key] = model
+    if effort is not None:
+        updated[effort_key] = effort
+    out: Dict[str, Any] = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": updated}}
+    if facts.get("allow"):                  # Codex takes a new input only together with "allow"
+        out["hookSpecificOutput"]["permissionDecision"] = "allow"
+    elif hk.get("permission_decision") in ("allow", "ask"):
         out["hookSpecificOutput"]["permissionDecision"] = hk["permission_decision"]
-        out["hookSpecificOutput"]["permissionDecisionReason"] = f"model-effort-router: {r['model']}/{r['effort']}"
-    out["_log"] = {**entry, "action": "routed", "model": r["model"], "effort": r["effort"], "score": r["score"],
+        out["hookSpecificOutput"]["permissionDecisionReason"] = f"model-effort-router: {model}/{effort}"
+    out["_log"] = {**entry, "action": "routed", "model": model, "effort": effort, "score": r["score"],
                    "reasons": r["reasons"], "overridden_by": overrides}
     return out
 
 
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     try:
+        args = sys.argv[1:] if argv is None else argv
+        tool = args[args.index("--tool") + 1] if "--tool" in args else "claude"
         event = json.loads(sys.stdin.read() or "{}")
         cwd = pathlib.Path(event.get("cwd") or ".")
         own = router.shared_root()          # set when this file is a project's own copy (see `router.py share`)
-        if own is None and router.project_copy(cwd) is not None:
-            return 0                        # the project carries its own copy: that one routes, this one stays silent
+        if tool == "claude" and own is None:
+            if router.project_copy(cwd) is not None:
+                return 0                    # the project carries its own copy: that one routes, this one stays silent
+            if router.machine_copy_here() is None and router.machine_linked() is not None:
+                return 0                    # the plugin, on a linked machine: the machine's copy routes
         cwd = own or cwd                    # a project's copy keeps its rules and its log at the project's root
         cfg = router.load_config(cwd / router.PROJECT_CONFIG)
-        ans = decide(event, cfg, cwd)
+        ans = decide(event, cfg, cwd, tool=tool)
         if ans is None:
             return 0
         log = ans.pop("_log", None)

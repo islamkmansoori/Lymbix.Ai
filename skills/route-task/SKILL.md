@@ -1,6 +1,6 @@
 ---
 name: route-task
-description: Choose the Claude model and effort for a task before handing it to a subagent or a separate worker session, decide what to do when a worker fails, and record how it went. Use when delegating a task written in a file (a story, an issue, a work packet), a GitHub issue or a plain prompt; when a worker or its tests fail and you must decide between retrying, a stronger model, fixing the environment or asking a person; when a task is finished; or when the user asks which model or effort a task should run on, whether the router is working, what it chose, or how much is being spent; or when the user wants the whole team or project to get the router without installing it, or wants its updates to be automatic; or when the user wants to share what the router saved, or asks what other people save with it.
+description: Choose the Claude model and effort for a task before handing it to a subagent or a separate worker session, decide what to do when a worker fails, and record how it went. Use when delegating a task written in a file (a story, an issue, a work packet), a GitHub issue or a plain prompt; when a worker or its tests fail and you must decide between retrying, a stronger model, fixing the environment or asking a person; when a task is finished; or when the user asks which model or effort a task should run on, whether the router is working, what it chose, or how much is being spent; or when the user wants the whole team or project to get the router without installing it, or wants its updates to be automatic; or when the user wants to share what the router saved, or asks what other people save with it; or when the user wants the router in every project on the machine, or in their other AI tools (Codex, Antigravity, Copilot, Cursor and others).
 argument-hint: "[task file | owner/repo#123 | \"prompt\"]"
 ---
 
@@ -62,6 +62,14 @@ Only when the user wants their own rules: `python3 "${CLAUDE_PLUGIN_ROOT}/script
 ## When the user wants everyone on the project to have it
 
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" share` (run it in the folder people start Claude Code in). It puts a copy of the router into `.claude/model-effort-router/` and two hooks into `.claude/settings.json`, and prints the `git add` line. Tell the user to commit both: from then on everyone who starts Claude Code in the project is routed, with no plugin to install. Do not commit for them unless they ask. In such a project this plugin's own hook stays silent, so nothing is routed twice. `share` again from a newer version updates the copy; `share --remove` takes it out.
+
+## When the user wants the router in every project, or in their other AI tools
+
+1. Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" link`. It writes nothing: it prints the plan, with each tool it found, each file it would write or change, and the tools it cannot link.
+2. Show the user the plan as printed. Ask once whether to go ahead.
+3. On a yes: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" link --apply`, then show what it printed. Exit 1 means one tool was not linked; the output names it and says why. Tell the user to start a new session in each tool.
+
+Add `--tools claude,codex` when the user names only some tools. Never add `--experimental` unless the user asks for it by name: it adds a hook that was built from a tool's documentation and never run in that tool. Tell the user plainly what each level means: `automatic` in Claude Code; `guided` in Codex and Antigravity, which is advice whose saving is not measured; the ChatGPT app and Perplexity cannot be linked. `link --remove` takes out everything `link` wrote. Never run `link --apply` or `link --remove` without the user's yes.
 
 ## When the user wants to share what the router saved, or asks what other people save
 

@@ -245,7 +245,7 @@ ROUTE_FILES = {False: "routes.json", True: "routes-assessed.json"}
 def route(ts: List[Dict[str, Any]], with_assessor: bool = False, reuse: bool = False) -> Dict[str, Dict[str, Any]]:
     """What the router chooses for each task: the issue text plus facts from the repository at the base commit.
     With the assessor, a cheap model also reads the issue and the code at that commit first (its cost is kept)."""
-    cfg = router.load_config(pathlib.Path("/nonexistent"))
+    cfg = router.load_config(pathlib.Path("/nonexistent"), machine=pathlib.Path("/nonexistent"))
     out: Dict[str, Dict[str, Any]] = {}
     keywords: Dict[str, Dict[str, Any]] = {}
     sf = RESULTS / ROUTE_FILES[True]
@@ -468,7 +468,7 @@ def tune() -> int:
             seen.add(sig)
             uniq.append(c)
     best = min(uniq, key=lambda c: (-score_on(c, tune_ids)["solved"], score_on(c, tune_ids)["cost"]))
-    jump_default = bool(router.load_config(pathlib.Path("/nonexistent")).get("retry_jumps_model"))
+    jump_default = bool(router.load_config(pathlib.Path("/nonexistent"), machine=pathlib.Path("/nonexistent")).get("retry_jumps_model"))
     default = {i: {**v, "jump": jump_default} for i, v in base.get("rules", {}).items()}
     tuned_test = score_on(best, test_ids)
     out = {"tune_ids": tune_ids, "test_ids": test_ids, "candidates": len(uniq),

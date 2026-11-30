@@ -317,5 +317,158 @@
     "cache_minutes": 10
   },
   "state": ".claude/model-router-state.json",
-  "keep_run_data_out_of_git": true
+  "keep_run_data_out_of_git": true,
+  "tools": {
+    "_about": "Facts about the AI tools that `router.py link` writes into, checked on 2026-11-28 against each vendor's own documentation (sources: docs/research/other-tools.md). Paths and model names change often: check them again before you rely on them. Nothing here was benchmarked. home: the folders tried in order; the first that exists is the tool's home ($NAME is an environment variable, skipped when it is empty; ~ is your home folder). level: automatic (a hook sets the model and effort; nobody has to remember anything), guided (the tool's agent is told to ask the router and uses the answer), on request (only a skill is there; it is used when the task calls for it). ladder: [model, effort] for each rung, cheapest first, matched to the router's own ladder by position (first to first, last to last); null leaves that part as the session has it; \"main\" is the router's own ladder. worker: the parts of the command that starts a separate worker; a part whose value is null is left out. hook: what the hook reads and writes in that tool's call; experimental means it was built from the documentation and never run in that tool, so `link` writes it only with --experimental. To change one field, write only that field, for example {\"tools\": {\"antigravity\": {\"ladder\": [...]}}} in model-router.json in this machine's folder (~/.model-effort-router).",
+    "claude": {
+      "name": "Claude Code",
+      "home": [
+        "$CLAUDE_CONFIG_DIR",
+        "~/.claude"
+      ],
+      "level": "automatic",
+      "settings": "{home}/settings.json",
+      "rules": {
+        "file": "{home}/rules/model-effort-router.md",
+        "template": "claude-rules.md"
+      },
+      "hook": {
+        "matcher": "Agent",
+        "tool_names": [
+          "Agent",
+          "Task"
+        ],
+        "agent_type": "subagent_type",
+        "description": "description",
+        "text": [
+          "description",
+          "prompt"
+        ],
+        "model": "model",
+        "effort": "effort",
+        "allow": false,
+        "budget_cap": true,
+        "assess": true
+      },
+      "ladder": "main",
+      "worker": [
+        "claude -p {prompt}",
+        "--model {model}",
+        "--effort {effort}"
+      ],
+      "checked": "Hooks in the user settings and the rules folder are documented; the plugin's own hook is used every day. On macOS with Claude Code 2.1.332 on 28 Nov 2026 a real session ran the machine's hook from a settings file and the subagent was routed, and a fresh session saw the rules file. Not tried on Windows or Linux."
+    },
+    "codex": {
+      "name": "Codex (ChatGPT plans)",
+      "home": [
+        "$CODEX_HOME",
+        "~/.codex"
+      ],
+      "level": "guided",
+      "rules": {
+        "block": "{home}/AGENTS.md",
+        "instead_if_exists": "{home}/AGENTS.override.md",
+        "template": "guided-rules.md"
+      },
+      "skill": "~/.agents/skills/model-effort-router",
+      "hook": {
+        "file": "{home}/hooks.json",
+        "matcher": "spawn_agent|Agent",
+        "tool_names": [
+          "spawn_agent",
+          "Agent"
+        ],
+        "agent_type": "agent_type",
+        "description": null,
+        "text": [
+          "message"
+        ],
+        "model": "model",
+        "effort": "reasoning_effort",
+        "allow": true,
+        "budget_cap": false,
+        "assess": false,
+        "experimental": true,
+        "windows": false,
+        "experimental_note": "A hook that sets the effort of every agent Codex starts was built from Codex's documentation and has not been run in Codex. Add `--experimental` to include it.",
+        "trust_note": "Codex skips a new hook until you trust it: type `/hooks` in Codex once.",
+        "windows_note": "The hook is not written on Windows: Codex does not state which shell runs hooks there."
+      },
+      "ladder": [
+        [
+          null,
+          "low"
+        ],
+        [
+          null,
+          "medium"
+        ],
+        [
+          null,
+          "high"
+        ],
+        [
+          null,
+          "xhigh"
+        ]
+      ],
+      "worker": [
+        "codex exec",
+        "-m {model}",
+        "-c model_reasoning_effort={effort}",
+        "{prompt}"
+      ],
+      "checked": "From Codex's documentation and source code. Nothing was run in Codex. Effort only: Codex's plan pages contradict each other on which models a plan includes, so no model name is safe."
+    },
+    "antigravity": {
+      "name": "Antigravity (app, IDE and agy)",
+      "home": [
+        "~/.gemini/config"
+      ],
+      "level": "guided",
+      "rules": {
+        "file": "{home}/rules/model-effort-router.md",
+        "template": "guided-rules.md",
+        "front": "---\ntrigger: always_on\ndescription: \"Choose the model and effort before starting a worker or a sub-agent (model-effort-router).\"\n---\n\n"
+      },
+      "skill": "{home}/skills/model-effort-router",
+      "ladder": [
+        [
+          "gemini-4-hydrogen-low",
+          null
+        ],
+        [
+          "gemini-4-hydrogen-medium",
+          null
+        ],
+        [
+          "gemini-4-hydrogen-high",
+          null
+        ],
+        [
+          "gemini-4-hydrogen-xhigh",
+          null
+        ]
+      ],
+      "worker": [
+        "agy -p {prompt}",
+        "--model {model}"
+      ],
+      "checked": "On macOS with agy 1.5.18 on 28 Nov 2026 a fresh session saw the rule and ran the router when asked which model a task needs; not tried in the app or the IDE. The model names are the ones `agy models` listed on macOS with agy 1.5.18 on 28 Nov 2026 (a login that was not offered Neon or Carbon). No Antigravity hook can set a model."
+    },
+    "shared-skills": {
+      "name": "The shared skills folder (read by Codex, Copilot, Cursor, OpenCode, Amp, Zed, Junie, Devin Desktop and Gemini CLI)",
+      "home": [
+        "~/.agents"
+      ],
+      "level": "on request",
+      "skill": "{home}/skills/model-effort-router",
+      "checked": "From each tool's documentation. Not run in any of them."
+    }
+  },
+  "tools_not_possible": {
+    "_about": "Tools that `router.py link` cannot reach, with the reason (checked on 2026-11-28).",
+    "chatgpt": "The ChatGPT app (not Codex): it has no rules file, hook, skills folder or command line that an outside program can use.",
+    "perplexity": "Perplexity: it has no rules file, hook, skills folder or command line that an outside program can use."
+  }
 }

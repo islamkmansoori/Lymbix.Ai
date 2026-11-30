@@ -17,6 +17,9 @@
     python3 router.py summary                                # the outcome log, with suggested point changes
     python3 router.py report                                 # a short anonymous summary of what was saved, to share
                                                              # if you choose: it prints a post and a link, sends nothing
+    python3 router.py link                                   # the plan for every project and your other AI tools;
+    python3 router.py link --apply                           # writes only with --apply; `link --remove` takes it out
+    python3 router.py score --text "..." --tool codex        # the choice on that tool's own ladder, and the worker command
 
 How it decides (every number lives in the config, not in this file):
   1. Critical: a `**Critical:** yes` line, a `critical` label, or a touched file under a configured critical path puts
@@ -64,22 +67,36 @@ NO_PYTHON = ("model-effort-router: Python 3.9 or later was not found on this mac
              "routed. Install Python (python.org) and start a new session.")
 
 
-def hook_commands(script: str) -> Dict[str, str]:
-    """The two shell commands of the hook, for the script at `script` (a path with a ${...} placeholder).
+def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, str]:
+    """The two shell commands of the hook, for the script at `script` (a path with a ${...} placeholder, or a full
+    path).
 
     `route` runs the router under the first Python that works (python3, python, or the Windows launcher) and never
     fails the session. `check` runs once when a session starts and tells the user, in one line, when no Python
-    3.9 or later is there: without that line the router would simply do nothing."""
+    3.9 or later is there: without that line the router would simply do nothing. `tool` adds `--tool <key>` after
+    the script (a hook for another AI tool, see `link`). `mark` puts the script's path into `check` as well, as an
+    argument the check ignores, so that `link` can tell this machine's hooks from any other."""
+    arg = f" --tool {tool}" if tool else ""
+    seen = f" \"{script}\"" if mark else ""
     return {
-        "route": f"for py in python3 python 'py -3'; do $py \"{script}\" 2>/dev/null && exit 0; done; exit 0",
-        "check": f"for py in python3 python 'py -3'; do $py -c '{NEEDS_PYTHON}' 2>/dev/null && exit 0; done; "
+        "route": f"for py in python3 python 'py -3'; do $py \"{script}\"{arg} 2>/dev/null && exit 0; done; exit 0",
+        "check": f"for py in python3 python 'py -3'; do $py -c '{NEEDS_PYTHON}'{seen} 2>/dev/null && exit 0; done; "
                  "echo '" + json.dumps({"systemMessage": NO_PYTHON}) + "'",
     }
 
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.9.0"
+VERSION = "0.10.0"
+# `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
+# skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
+MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
+MACHINE_FOLDER = ".model-effort-router"
+MACHINE_RULES = "model-router.json"      # the user's own machine-wide rules; `link` never writes or deletes it
+MANIFEST = "link.json"                   # everything `link` wrote; `link --remove` touches nothing else
+TEMPLATES = "config/link"
+MACHINE_FILES = SHARED_FILES[:3] + [f"{TEMPLATES}/{n}" for n in ("claude-rules.md", "guided-rules.md", "skill.md")] \
+    + ["LICENSE"]
 
 # Settings that make Claude Code run on something other than what the router chose (Claude Code docs, Nov 2026).
 OVERRIDES = {
@@ -95,20 +112,72 @@ ISSUE_REF = re.compile(r"^(?:https?://github\.com/)?([\w.-]+)/([\w.-]+)(?:#|/iss
 
 # ---- config --------------------------------------------------------------------------------------------------
 
-def load_config(path: Optional[pathlib.Path] = None) -> Dict[str, Any]:
-    """The bundled default rules, with the project's .claude/model-router.json laid over them if there is one.
+class ConfigError(ValueError):
+    """A rules file that cannot be read; `path` names it."""
 
-    A key the project sets replaces the default. Inside a section (hook, budget, risk, critical, ...) only the
-    fields the project names change, so a short file such as {"mechanical": {"enabled": true}} is enough."""
+    def __init__(self, path: pathlib.Path, why: str) -> None:
+        super().__init__(why)
+        self.path = path
+
+
+DEEP_SECTIONS = ("tools",)   # sections whose entries are merged one more level deep (one tool's field at a time)
+
+
+def lay_over(cfg: Dict[str, Any], own: Dict[str, Any]) -> None:
+    """Lay one rules file over the rules so far: a key replaces the default; inside a section only the fields named
+    change; inside `tools`, only the fields named for each tool change."""
+    for k, v in own.items():
+        base = cfg.get(k)
+        if isinstance(v, dict) and isinstance(base, dict):
+            if k in DEEP_SECTIONS:
+                merged = dict(base)
+                for name, tv in v.items():
+                    merged[name] = {**base[name], **tv} if isinstance(tv, dict) and isinstance(base.get(name), dict) else tv
+                cfg[k] = merged
+            else:
+                cfg[k] = {**base, **v}
+        else:
+            cfg[k] = v
+
+
+def load_config(path: Optional[pathlib.Path] = None, machine: Optional[pathlib.Path] = None) -> Dict[str, Any]:
+    """The bundled default rules, then this machine's model-router.json (in the machine's folder, see `link`), then
+    the project's .claude/model-router.json, each laid over the one before when it exists.
+
+    A key a file sets replaces the default. Inside a section (hook, budget, risk, critical, ...) only the fields the
+    file names change, so a short file such as {"mechanical": {"enabled": true}} is enough."""
     cfg: Dict[str, Any] = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8"))
-    p = path or PROJECT_CONFIG
-    if p.exists():
-        own = json.loads(p.read_text(encoding="utf-8"))
+    for p in ((machine or machine_rules_dir()) / MACHINE_RULES, path or PROJECT_CONFIG):
+        if not p.exists():
+            continue
+        try:
+            own = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise ConfigError(p, str(e)) from None
         if not isinstance(own, dict):
-            raise ValueError("it has to be a JSON object: { ... }")
-        for k, v in own.items():
-            cfg[k] = {**cfg[k], **v} if isinstance(v, dict) and isinstance(cfg.get(k), dict) else v
+            raise ConfigError(p, "it has to be a JSON object: { ... }")
+        lay_over(cfg, own)
     return cfg
+
+
+def machine_dir(env: Optional[Dict[str, str]] = None, home: Optional[pathlib.Path] = None) -> pathlib.Path:
+    """This machine's copy of the router (written by `link`): MODEL_EFFORT_ROUTER_HOME, else ~/.model-effort-router."""
+    env = os.environ if env is None else env
+    raw = env.get(MACHINE_ENV)
+    p = pathlib.Path(raw).expanduser() if raw else (home or pathlib.Path.home()) / MACHINE_FOLDER
+    return p.resolve()
+
+
+def machine_copy_here(here: pathlib.Path = HERE) -> Optional[pathlib.Path]:
+    """The machine's folder, when this file is the machine's copy of the router (its folder holds link.json)."""
+    here = here.resolve()
+    return here.parent if here.name == "scripts" and (here.parent / MANIFEST).is_file() else None
+
+
+def machine_rules_dir() -> pathlib.Path:
+    """Where this machine's own rules (model-router.json) are looked for: the machine copy's own folder when this is
+    that copy, else the machine's folder."""
+    return machine_copy_here() or machine_dir()
 
 
 # ---- inputs --------------------------------------------------------------------------------------------------
@@ -1006,7 +1075,8 @@ def build_report(cwd: pathlib.Path, folders: List[pathlib.Path], cfg: Dict[str, 
     kept in the state file, so the report stays cumulative after Claude Code deletes old transcripts; the random
     id kept there lets a later report from the same project replace the earlier one when reports are added up."""
     base = cfg.get("savings_baseline", "claude-opus-5-5")
-    rows = hook_rows(cwd / cfg["hook"]["runs_log"])
+    # rows from another tool's hook (see `link`) are not Claude Code usage: they are never counted here
+    rows = [r for r in hook_rows(cwd / cfg["hook"]["runs_log"]) if str(r.get("tool") or "claude") == "claude"]
     routed, gone = routed_agents(rows, subagent_index(folders))
     fresh, no_parent = usage_by_day(read_usage(folders), cfg, routed)
     state_path = cwd / cfg["state"]
@@ -1163,6 +1233,14 @@ def note_failure(state_path: pathlib.Path, task_name: str, fingerprint: str, mod
 
 # ---- audit: what the hook actually did ---------------------------------------------------------------------------
 
+def chosen_of(r: Dict[str, Any], unset: str = "") -> str:
+    """A hook log row's model/effort, with the tool in front when it is not Claude Code (`codex: session/high`)."""
+    tool = str(r.get("tool") or "claude")
+    model = r.get("model") or unset or ("session" if tool != "claude" else "None")
+    effort = r.get("effort") or unset or ("session" if tool != "claude" else "None")
+    return (f"{tool}: " if tool != "claude" else "") + f"{model}/{effort}"
+
+
 def audit(path: pathlib.Path) -> List[str]:
     """Read the hook's log back: how many subagent starts the router chose, kept or skipped."""
     if not path.exists():
@@ -1187,10 +1265,12 @@ def audit(path: pathlib.Path) -> List[str]:
             counts[x] = counts.get(x, 0) + 1
         return ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])) or "-"
 
-    out.append("- The router chose: " + tally([f"{r.get('model')}/{r.get('effort')}" for r in routed]))
+    out.append("- The router chose: " + tally([chosen_of(r) for r in routed]))
     if kept:
-        out.append("- Kept choices were: " + tally([f"{r.get('model') or 'default'}/{r.get('effort') or 'default'}" for r in kept]))
+        out.append("- Kept choices were: " + tally([chosen_of(r, "default") for r in kept]))
     out.append("- By agent type: " + tally([r.get("agent_type") or "?" for r in rows]))
+    if any(r.get("tool") not in (None, "", "claude") for r in rows):
+        out.append("- By tool: " + tally([str(r.get("tool") or "claude") for r in rows]))
     capped = sum(1 for r in routed if any("budget" in x for x in r.get("reasons", [])))
     if capped:
         out.append(f"- Capped by the budget: {capped}")
@@ -1364,12 +1444,911 @@ def auto_update(cwd: pathlib.Path, home: Optional[pathlib.Path] = None) -> Optio
     return False if declared else None
 
 
-def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]] = None) -> Tuple[List[str], bool]:
+# ---- link: every project on this machine, and the user's other AI tools -----------------------------------------
+# `link` shows a plan and writes only with --apply. It writes its own files and fenced blocks, keeps a list of them
+# (link.json in the machine's folder), and `link --remove` takes out what is on that list and nothing else. It sends
+# nothing and starts no program. Only a person, or Claude when asked, runs it: never a hook, the plugin or `status`.
+
+BLOCK_START = "<!-- model-effort-router:start -->"
+BLOCK_END = "<!-- model-effort-router:end -->"
+BLOCK_NOTE = "<!-- Written by `router.py link` (model-effort-router). `link --remove` takes this block out. -->"
+LEVELS = {"automatic": "a hook sets the model and effort, so nobody has to remember anything",
+          "guided": "the tool's agent is told to ask the router and uses the answer",
+          "on request": "only a skill is there, used when the task calls for it"}
+ROUTE_SCRIPT = re.compile(r'"([^"]*/scripts/route_agent\.py)"')
+TOOL_KINDS = ("file", "block", "hook", "skill")
+
+
+LINK_SINCE = (0, 10, 0)   # the first version whose plugin stays silent on a linked machine
+
+
+def older_plugin(claude_home: pathlib.Path) -> str:
+    """The version of the plugin Claude Code has installed, when it is older than the first one that knows about
+    `link`; "" otherwise, and "" when Claude Code's own list cannot be read (its format is not documented)."""
+    try:
+        data = json.loads((claude_home / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
+        found = [str(e.get("version") or "") for e in (data.get("plugins") or {}).get(PLUGIN_ID, []) if isinstance(e, dict)]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+    old = [v for v in found if v and tuple(int(x) for x in re.findall(r"\d+", v)[:3]) < LINK_SINCE]
+    return old[0] if old else ""
+
+
+class LinkProblem(Exception):
+    """Something `link` will not touch (a file it cannot read, a folder it did not write); the message says what."""
+
+
+def posix(p: Any) -> str:
+    return str(p).replace("\\", "/")
+
+
+def file_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def tool_path(text: str, home: pathlib.Path, env: Dict[str, str],
+              tool_home: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
+    """A path from the tools table: `$NAME` (an environment variable; None when it is empty), `~` (the home folder)
+    and `{home}` (the tool's own folder)."""
+    if text.startswith("$"):
+        text = env.get(text[1:], "")
+        if not text:
+            return None
+    if tool_home is not None:
+        text = text.replace("{home}", str(tool_home))
+    if text == "~" or text.startswith(("~/", "~\\")):
+        text = str(home) + text[1:]
+    return pathlib.Path(text).resolve()
+
+
+def tool_home(t: Dict[str, Any], home: pathlib.Path, env: Dict[str, str]) -> Optional[pathlib.Path]:
+    """The tool's folder: the first folder in its `home` list that exists, or None (the tool is not installed)."""
+    for h in t.get("home", []):
+        p = tool_path(h, home, env)
+        if p is not None and p.is_dir():
+            return p
+    return None
+
+
+def tool_entry(cfg: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
+    t = (cfg.get("tools") or {}).get(key)
+    return t if isinstance(t, dict) else None
+
+
+def tool_ladder(cfg: Dict[str, Any], key: str) -> Optional[List[List[Optional[str]]]]:
+    """The tool's own ladder ("main" is the router's own), or None when the tool has none."""
+    lad = (tool_entry(cfg, key) or {}).get("ladder")
+    if lad == "main":
+        return cfg["ladder"]
+    return lad if isinstance(lad, list) and lad else None
+
+
+def rung_on(rung: int, n_from: int, n_to: int) -> int:
+    """The same rung on a ladder of another length: first to first, last to last, the ones between in proportion."""
+    if n_to <= 1:
+        return 0
+    if n_from <= 1:
+        return 0
+    return int(rung * (n_to - 1) / (n_from - 1) + 0.5)
+
+
+def tool_choice(r: Dict[str, Any], cfg: Dict[str, Any], key: str) -> Tuple[Optional[str], Optional[str]]:
+    """The model and effort on the tool's ladder for a score; None means: leave it as the session has it."""
+    if (tool_entry(cfg, key) or {}).get("ladder") == "main":
+        return r["model"], r["effort"]
+    lad = tool_ladder(cfg, key)
+    if not lad:
+        raise ValueError(f"the tool {key} has no ladder")
+    model, effort = lad[rung_on(int(r["rung"]), len(cfg["ladder"]), len(lad))]
+    return model, effort
+
+
+def worker_command(t: Dict[str, Any], model: Optional[str], effort: Optional[str]) -> str:
+    """The command that starts a separate worker in the tool; a part whose value is None is left out."""
+    parts = []
+    for part in t.get("worker", []):
+        if ("{model}" in part and model is None) or ("{effort}" in part and effort is None):
+            continue
+        parts.append(part.replace("{model}", str(model)).replace("{effort}", str(effort)).replace("{prompt}", '"<the task>"'))
+    return " ".join(parts)
+
+
+def fill(text: str, values: Dict[str, str]) -> str:
+    for k, v in values.items():
+        text = text.replace("{" + k + "}", v)
+    return text
+
+
+def read_manifest(machine: pathlib.Path) -> Dict[str, Any]:
+    p = machine / MANIFEST
+    if not p.exists():
+        return {"written": []}
+    try:
+        m = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(m, dict) or not isinstance(m.get("written"), list) or any(
+                not isinstance(e, dict) or not {"kind", "path"} <= set(e) for e in m["written"]):
+            raise ValueError("it is not the list `link` writes")
+    except (OSError, ValueError) as e:
+        raise LinkProblem(f"{p} cannot be read ({e}). `link` lists what it wrote there, so nothing was changed. "
+                          "Fix the file, or delete it if you removed everything by hand.") from None
+    return m
+
+
+def put_block(text: str, block: str) -> Tuple[str, Optional[str]]:
+    """The file's text with the block in it: an existing block is replaced in place, a new one goes at the end after
+    one empty line. Also returns what was put before a new block (None when a block was replaced)."""
+    i = text.find(BLOCK_START)
+    if i >= 0:
+        j = text.find(BLOCK_END, i)
+        if j < 0:
+            raise LinkProblem("it has the start of a model-effort-router block but no end")
+        return text[:i] + block + text[j + len(BLOCK_END):], None
+    if not text:
+        return block + "\n", ""
+    sep = "\n" if text.endswith("\n") else "\n\n"
+    return text + sep + block + "\n", sep
+
+
+def take_block(text: str, before: Optional[str]) -> Optional[str]:
+    """The file's text without the block (and without what `link` put before it), or None when there is none."""
+    i = text.find(BLOCK_START)
+    j = text.find(BLOCK_END, i) if i >= 0 else -1
+    if i < 0 or j < 0:
+        return None
+    end = j + len(BLOCK_END)
+    if text[end:end + 1] == "\n":
+        end += 1
+    head = text[:i]
+    if before and head.endswith(before):
+        head = head[:-len(before)]
+    elif before is None and head.endswith("\n\n"):
+        head = head[:-1]
+    return head + text[end:]
+
+
+def _read_text(p: pathlib.Path) -> Optional[str]:
+    if not p.exists():
+        return None
+    if not p.is_file():
+        raise LinkProblem(f"{p} is not a file: it was left alone.")
+    try:
+        with p.open(encoding="utf-8", newline="") as fh:   # keep the file's own line endings
+            return fh.read()
+    except (OSError, ValueError) as e:
+        raise LinkProblem(f"{p} cannot be read as text ({e}): it was left alone.") from None
+
+
+def _hooks_file(p: pathlib.Path) -> Tuple[Dict[str, Any], bool]:
+    """A settings or hooks file, read as `share` reads one. A file that is not valid JSON, or whose `hooks` has an
+    unexpected shape, is left alone."""
+    text = _read_text(p)
+    if text is None:
+        return {}, False
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise LinkProblem(f"{p} is not valid JSON ({e}): it was left alone. Fix it and run this again.") from None
+    if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict) or any(
+            not isinstance(v, list) for v in data.get("hooks", {}).values()):
+        raise LinkProblem(f"{p} was left alone: it is not a JSON object with a `hooks` section of the usual shape. "
+                          "Fix it and run this again.")
+    return data, True
+
+
+def _ours(group: Any, mark: str) -> bool:
+    hooks = group.get("hooks") if isinstance(group, dict) else None
+    return isinstance(hooks, list) and any(isinstance(h, dict) and mark in str(h.get("command", "")) for h in hooks)
+
+
+def _has_hooks(data: Dict[str, Any], mark: str) -> bool:
+    return any(_ours(g, mark) for groups in (data.get("hooks") or {}).values() for g in groups)
+
+
+def _put_hooks(data: Dict[str, Any], wanted: List[Tuple[str, str, str, int]], mark: str) -> Dict[str, Any]:
+    new = json.loads(json.dumps(data))
+    hooks = new.setdefault("hooks", {})
+    for event, matcher, command, timeout in wanted:
+        groups = hooks.setdefault(event, [])
+        entry = {"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+        mine = [i for i, g in enumerate(groups) if _ours(g, mark)]
+        if mine:
+            groups[mine[0]] = entry
+            for i in reversed(mine[1:]):
+                del groups[i]
+        else:
+            groups.append(entry)
+    return new
+
+
+def _take_hooks(data: Dict[str, Any], mark: str) -> Dict[str, Any]:
+    new = json.loads(json.dumps(data))
+    hooks = new.get("hooks")
+    if not isinstance(hooks, dict):
+        return new
+    for event in list(hooks):
+        hooks[event] = [g for g in hooks[event] if not _ours(g, mark)]
+        if not hooks[event]:
+            del hooks[event]
+    if not hooks:
+        del new["hooks"]
+    return new
+
+
+def _missing_dirs(p: pathlib.Path) -> List[str]:
+    """The folders that would have to be made for `p` to exist, outermost first."""
+    out = []
+    while not p.exists() and p != p.parent:
+        out.append(str(p))
+        p = p.parent
+    return list(reversed(out))
+
+
+def machine_linked(env: Optional[Dict[str, str]] = None, home: Optional[pathlib.Path] = None,
+                   cfg: Optional[Dict[str, Any]] = None) -> Optional[pathlib.Path]:
+    """The machine's folder, when this machine is linked for Claude Code: the user's Claude Code settings name a
+    machine copy's route_agent.py, and that copy is there. It is read from the settings, so it holds wherever the
+    copy was put."""
+    env = os.environ if env is None else env
+    home = (home or pathlib.Path.home()).resolve()
+    try:
+        t = tool_entry(cfg or json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8")), "claude") or {}
+        th = tool_home(t, home, env)
+        settings = tool_path(t.get("settings", "{home}/settings.json"), home, env, th) if th else None
+        data = json.loads(settings.read_text(encoding="utf-8")) if settings and settings.is_file() else {}
+    except (OSError, ValueError, AttributeError):
+        return None
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    for groups in (hooks.values() if isinstance(hooks, dict) else []):
+        for g in groups if isinstance(groups, list) else []:
+            for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
+                for path in ROUTE_SCRIPT.findall(str(h.get("command", "")) if isinstance(h, dict) else ""):
+                    script = pathlib.Path(path)
+                    if script.is_file() and (script.parent.parent / MANIFEST).is_file():
+                        return script.parent.parent.resolve()
+    return None
+
+
+def _json_step(tool: str, kind: str, path: pathlib.Path, data: Dict[str, Any], existed: bool, new: Dict[str, Any],
+               n: int, mark: str, old_by: Dict[Tuple[str, str], Dict[str, Any]]) -> Dict[str, Any]:
+    prev = old_by.get(("hook", str(path)))
+    created = bool(prev["created"]) if prev else not existed
+    write = new != data or not existed
+    if kind == "unhook":
+        write = new != data
+        say = f"take out the {n} hooks an earlier `link` wrote there" if write else "no change"
+    elif not write:
+        say = "no change"
+    else:
+        say = (f"update its {n} hook" if _has_hooks(data, mark) else f"add {n} hook") + ("s" if n > 1 else "") \
+            + ("" if existed else " (a new file)")
+    text: Optional[str] = json.dumps(new, indent=2, ensure_ascii=False) + "\n"   # the user's own characters stay
+    if kind == "unhook" and created and not new:
+        text = None
+    ours = [g for groups in (new.get("hooks") or {}).values() for g in groups if _ours(g, mark)]
+    return {"tool": tool, "kind": kind, "path": str(path), "say": say, "write": write, "existed": existed,
+            "created": created, "text": text, "sha256": file_sha(json.dumps(ours, sort_keys=True)),
+            "dirs": _missing_dirs(path.parent)}
+
+
+def _file_step(tool: str, path: pathlib.Path, text: str,
+               old_by: Dict[Tuple[str, str], Dict[str, Any]]) -> Dict[str, Any]:
+    prev = old_by.get(("file", str(path)))
+    cur = _read_text(path)
+    if cur is not None and prev is None and cur != text:
+        raise LinkProblem(f"{path} exists and was not written by `link`: it was left alone. Move it away to link this tool.")
+    write = cur != text
+    return {"tool": tool, "kind": "file", "path": str(path),
+            "say": "new file" if cur is None else ("update" if write else "no change"), "write": write,
+            "existed": cur is not None, "created": bool(prev["created"]) if prev else cur is None,
+            "text": text, "sha256": file_sha(text), "chars": len(text), "dirs": _missing_dirs(path.parent)}
+
+
+def _block_step(tool: str, path: pathlib.Path, body: str,
+                old_by: Dict[Tuple[str, str], Dict[str, Any]]) -> Dict[str, Any]:
+    block = f"{BLOCK_START}\n{BLOCK_NOTE}\n{body.rstrip(chr(10))}\n{BLOCK_END}"
+    prev = old_by.get(("block", str(path)))
+    cur = _read_text(path)
+    try:
+        new, sep = put_block(cur or "", block)
+    except LinkProblem as e:
+        raise LinkProblem(f"{path} was left alone: {e}. Fix it and run this again.") from None
+    write = cur is None or new != cur
+    say = ("new file with a marked block" if cur is None else "no change" if not write
+           else "replace the marked block" if sep is None else "add a marked block")
+    before = prev.get("before") if prev and sep is None else sep
+    return {"tool": tool, "kind": "block", "path": str(path), "say": say, "write": write, "existed": cur is not None,
+            "created": bool(prev["created"]) if prev else cur is None, "text": new, "sha256": file_sha(block),
+            "chars": len(block), "before": before, "dirs": _missing_dirs(path.parent)}
+
+
+def _skill_step(tool: str, folder: pathlib.Path, text: str,
+                old_by: Dict[Tuple[str, str], Dict[str, Any]]) -> Dict[str, Any]:
+    prev = old_by.get(("skill", str(folder)))
+    f = folder / "SKILL.md"
+    cur = None
+    if folder.exists():
+        if not folder.is_dir():
+            raise LinkProblem(f"{folder} is not a folder: it was left alone.")
+        cur = _read_text(f)
+        if prev is None and not (sorted(x.name for x in folder.iterdir()) == ["SKILL.md"] and cur == text):
+            raise LinkProblem(f"{folder} exists and was not written by `link`: it was left alone. "
+                              "Move it away to link this tool.")
+    write = cur != text
+    front = re.match(r"---\n(.*?)\n---", text, re.S)
+    return {"tool": tool, "kind": "skill", "path": str(folder), "file": str(f),
+            "say": "new skill" if cur is None else ("update the skill" if write else "no change"), "write": write,
+            "existed": cur is not None, "created": bool(prev["created"]) if prev else not folder.exists(),
+            "text": text, "sha256": file_sha(text), "chars": len(front.group(1)) if front else len(text),
+            "dirs": _missing_dirs(folder.parent)}
+
+
+MACHINE_README = """# model-effort-router {version} (this machine's copy)
+
+This folder was written by `router.py link`. The hooks, rules and skills that `link` wrote for Claude Code and
+your other AI tools run the router from here, because this path does not move.
+
+- Do not edit these files. `link --apply` from a newer version replaces them.
+- Your own rules for every project on this machine go in `model-router.json` in this folder: a short file with
+  only the fields you change. `link` never writes, overwrites or deletes it. A project's `.claude/model-router.json`
+  is laid over it.
+- `link.json` lists everything `link` wrote. `backups/` holds a copy of each of your files from before `link`
+  first changed it.
+- Check: `{python} scripts/router.py status` in a project. Take everything out: `{python} scripts/router.py link --remove`.
+
+Source and licence (MIT): https://github.com/islamkmansoori/model-effort-router
+"""
+
+
+def _copy_step(source: pathlib.Path, machine: pathlib.Path, python: str) -> Dict[str, Any]:
+    readme = MACHINE_README.format(version=VERSION, python=python)
+    if source == machine:
+        return {"tool": "machine", "kind": "copy", "path": str(machine), "write": False, "files": [], "readme": None,
+                "dirs": [], "say": "this is the machine's copy, so it is left as it is. To update it, run "
+                                   "`link --apply` from a newer model-effort-router (the plugin, or a clone)"}
+    missing = [f for f in MACHINE_FILES if not (source / f).is_file()]
+    if missing:
+        raise LinkProblem(f"Cannot find {missing[0]} next to this script: nothing was written.")
+    files = []
+    for f in MACHINE_FILES:
+        dst = machine / f
+        try:
+            same = dst.is_file() and dst.read_bytes() == (source / f).read_bytes()
+        except OSError:
+            same = False
+        files.append({"from": str(source / f), "to": str(dst), "write": not same})
+    readme_same = _read_text(machine / "README.md") == readme if (machine / "README.md").is_file() else False
+    before = ""
+    try:
+        m = re.search(r'^VERSION = "([^"]+)"', (machine / "scripts" / "router.py").read_text(encoding="utf-8"), re.M)
+        before = m.group(1) if m else ""
+    except OSError:
+        pass
+    write = any(x["write"] for x in files) or not readme_same
+    dirs = _missing_dirs(machine) + [str(machine / d) for d in ("scripts", "config", TEMPLATES) if not (machine / d).exists()]
+    say = ("new folder: the router, its rules and texts, LICENSE, README.md and link.json" if not before
+           else f"update from {before} to {VERSION}" if before != VERSION and write
+           else "update" if write else f"no change ({VERSION})")
+    return {"tool": "machine", "kind": "copy", "path": str(machine), "write": write, "files": files,
+            "readme": readme, "dirs": dirs, "say": say}
+
+
+def link_plan(cfg: Dict[str, Any], home: Optional[pathlib.Path] = None, env: Optional[Dict[str, str]] = None,
+              only: Optional[List[str]] = None, experimental: bool = False, windows: Optional[bool] = None,
+              source: Optional[pathlib.Path] = None) -> Dict[str, Any]:
+    """What `link` would write: one list of steps, the same list `link_apply` carries out. It only reads."""
+    env = dict(os.environ) if env is None else env
+    home = (home or pathlib.Path.home()).resolve()
+    windows = (os.name == "nt") if windows is None else windows
+    source = (source or HERE.parent).resolve()
+    machine = machine_dir(env, home)
+    table = {k: v for k, v in (cfg.get("tools") or {}).items() if isinstance(v, dict)}
+    unknown = [k for k in only or [] if k not in table]
+    if unknown:
+        raise ValueError(f"there is no tool called {unknown[0]!r}; the tools are {', '.join(table)}")
+    python = "python" if windows else "python3"
+    plan: Dict[str, Any] = {"version": VERSION, "machine": str(machine), "apply": False, "copy": None, "tools": [],
+                            "problems": [], "after": [], "experimental": experimental,
+                            "not_possible": [v for k, v in (cfg.get("tools_not_possible") or {}).items()
+                                             if not k.startswith("_") and isinstance(v, str)], "_old": []}
+    if ".claude" in machine.parts:
+        plan["problems"].append(f"This machine's copy cannot go in {machine}: a folder under .claude would look like "
+                                f"a project's own copy. Set {MACHINE_ENV} to another folder.")
+        return plan
+    try:
+        old = read_manifest(machine)
+    except LinkProblem as e:
+        plan["problems"].append(str(e))
+        return plan
+    plan["_old"] = old["written"]
+    old_by = {(str(e["kind"]), str(e["path"])): e for e in old["written"]}
+    mark = posix(machine / "scripts" / "route_agent.py")
+    values = {"python": python, "router": posix(machine / "scripts" / "router.py"),
+              "tools": ", ".join(f"`{k}` in {v.get('name', k).split(' (')[0]}" for k, v in table.items() if v.get("ladder"))}
+    texts: Dict[str, str] = {}
+    for name in ("claude-rules.md", "guided-rules.md", "skill.md"):
+        p = source / TEMPLATES / name
+        if not p.is_file():
+            plan["problems"].append(f"Cannot find {TEMPLATES}/{name} next to this script: nothing was written.")
+            return plan
+        texts[name] = p.read_text(encoding="utf-8")
+    for key, t in table.items():
+        if only and key not in only:
+            continue
+        entry: Dict[str, Any] = {"key": key, "name": t.get("name", key), "level": t.get("level", ""), "home": None,
+                                 "missing": "", "steps": [], "notes": [], "problem": ""}
+        plan["tools"].append(entry)
+        th = tool_home(t, home, env)
+        if th is None:
+            tried = [tool_path(h, home, env) for h in t.get("home", [])]
+            entry["missing"] = " or ".join(str(p) for p in tried if p is not None)
+            continue
+        entry["home"] = str(th)
+        try:
+            entry["steps"] = _tool_steps(key, t, th, home, env, mark, dict(values, tool=key), texts, old_by,
+                                         experimental, windows, entry["notes"])
+        except LinkProblem as e:
+            entry["problem"], entry["steps"], entry["notes"] = str(e), [], []
+    seen: Dict[str, str] = {}
+    for entry in plan["tools"]:
+        for i, st in enumerate(entry["steps"]):
+            if st["kind"] != "skill":
+                continue
+            if st["path"] in seen:
+                entry["steps"][i] = {"tool": entry["key"], "kind": "same", "path": st["path"], "write": False,
+                                     "say": f"the same folder as for {seen[st['path']]}: written once"}
+            else:
+                seen[st["path"]] = entry["name"].split(" (")[0]
+    if any(e["steps"] for e in plan["tools"]):
+        try:
+            plan["copy"] = _copy_step(source, machine, python)
+        except LinkProblem as e:
+            plan["problems"].append(str(e))
+    return plan
+
+
+def _tool_steps(key: str, t: Dict[str, Any], th: pathlib.Path, home: pathlib.Path, env: Dict[str, str], mark: str,
+                values: Dict[str, str], texts: Dict[str, str], old_by: Dict[Tuple[str, str], Dict[str, Any]],
+                experimental: bool, windows: bool, notes: List[str]) -> List[Dict[str, Any]]:
+    """The steps for one tool, from its entry in the tools table. Raises LinkProblem when the tool cannot be linked."""
+    def at(s: str) -> pathlib.Path:
+        p = tool_path(s, home, env, th)
+        if p is None:
+            raise LinkProblem(f"the path {s} in the tools table needs an environment variable that is not set")
+        return p
+
+    steps: List[Dict[str, Any]] = []
+    hk = t.get("hook") or {}
+    if t.get("settings"):          # Claude Code: two hooks in the user's settings, unless the plugin is on everywhere
+        settings = at(t["settings"])
+        data, existed = _hooks_file(settings)
+        plugins = data.get("enabledPlugins")
+        if isinstance(plugins, dict) and plugins.get(PLUGIN_ID) is True:
+            notes.append(f"The plugin is on for the whole machine ({settings}), so it already routes subagents in "
+                         "every project. No hooks are written.")
+            if _has_hooks(data, mark):
+                steps.append(_json_step(key, "unhook", settings, data, existed, _take_hooks(data, mark), 2, mark, old_by))
+        else:
+            old = older_plugin(th)
+            if old:
+                notes.append(f"The plugin installed here is {old}. It does not know about `link`, so in a project "
+                             "where it is on, it and this machine's copy would both route. Update it first: "
+                             f"`claude plugin update {PLUGIN_ID}`.")
+            cmds = hook_commands(mark, mark=True)
+            wanted = [("PreToolUse", hk.get("matcher", "Agent"), cmds["route"], 15),
+                      ("SessionStart", "startup", cmds["check"], 10)]
+            steps.append(_json_step(key, "hook", settings, data, existed, _put_hooks(data, wanted, mark), 2, mark, old_by))
+    rules = t.get("rules") or {}
+    if rules.get("file"):
+        steps.append(_file_step(key, at(rules["file"]), rules.get("front", "") + fill(texts[rules["template"]], values), old_by))
+    if rules.get("block"):
+        target = at(rules["block"])
+        instead = at(rules["instead_if_exists"]) if rules.get("instead_if_exists") else None
+        if instead is not None and instead.is_file():
+            notes.append(f"{instead.name} exists, and {t.get('name', key).split(' (')[0]} reads it instead of "
+                         f"{target.name}: the block goes there.")
+            target = instead
+        steps.append(_block_step(key, target, fill(texts[rules["template"]], values), old_by))
+    if t.get("skill"):
+        steps.append(_skill_step(key, at(t["skill"]), fill(texts["skill.md"], values), old_by))
+    if hk.get("file"):             # a hook in the tool's own hooks file
+        hfile = at(hk["file"])
+        had = ("hook", str(hfile)) in old_by
+        if windows and not hk.get("windows", True):
+            notes.append(hk.get("windows_note") or "The hook is not written on Windows.")
+        elif hk.get("experimental") and not experimental and not had:
+            notes.append(hk.get("experimental_note") or "A hook for this tool was never run in it. Add `--experimental` to include it.")
+        else:
+            data, existed = _hooks_file(hfile)
+            wanted = [("PreToolUse", hk.get("matcher", "Agent"), hook_commands(mark, tool=key)["route"], 15)]
+            st = _json_step(key, "hook", hfile, data, existed, _put_hooks(data, wanted, mark), 1, mark, old_by)
+            if hk.get("experimental") and st["write"]:
+                st["say"] += "; experimental: built from the documentation, never run in this tool"
+            if st["write"] and hk.get("trust_note"):
+                st["after"] = hk["trust_note"]
+            steps.append(st)
+    return steps
+
+
+def write_atomic(path: pathlib.Path, data: bytes) -> None:
+    """Write a temporary file in the same folder, then rename it over the target."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        if path.exists():
+            shutil.copymode(str(path), tmp)
+        os.replace(tmp, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _backup_path(machine: pathlib.Path, path: pathlib.Path) -> pathlib.Path:
+    return machine / "backups" / re.sub(r"[^A-Za-z0-9._-]+", "_", posix(path).strip("/"))
+
+
+def _backup(machine: pathlib.Path, path: pathlib.Path) -> None:
+    """Before the first change to a file that was there already, a copy goes to the machine's backups/ folder (not
+    beside the file: a tool might read a stray copy as a rule). A later change keeps that first copy."""
+    target = _backup_path(machine, path)
+    if target.exists() or not path.is_file():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(str(path), str(target))
+
+
+def _entry(st: Dict[str, Any]) -> Dict[str, Any]:
+    e = {"tool": st["tool"], "kind": st["kind"], "path": st["path"], "sha256": st.get("sha256", ""),
+         "created": bool(st.get("created"))}
+    if st["kind"] == "block":
+        e["before"] = st.get("before")
+    return e
+
+
+def link_apply(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """Carry out the plan's steps, in order, then write link.json. One tool failing does not stop the others."""
+    plan["apply"] = True
+    if plan["problems"] or plan["copy"] is None:
+        return plan
+    machine = pathlib.Path(plan["machine"])
+    entries: List[Dict[str, Any]] = []
+    gone: Set[Tuple[str, str]] = set()
+
+    def make(dirs: List[str], tool: str) -> None:
+        for d in dirs:
+            if not pathlib.Path(d).exists():
+                pathlib.Path(d).mkdir()
+                entries.append({"tool": tool, "kind": "folder", "path": d, "sha256": "", "created": True})
+
+    cp = plan["copy"]
+    try:
+        make(cp["dirs"], "machine")
+        for f in cp["files"]:
+            data = pathlib.Path(f["from"]).read_bytes()
+            if f["write"]:
+                write_atomic(pathlib.Path(f["to"]), data)
+            entries.append({"tool": "machine", "kind": "copy", "path": f["to"],
+                            "sha256": hashlib.sha256(data).hexdigest(), "created": True})
+        if cp["readme"] is not None:
+            if cp["write"]:
+                write_atomic(machine / "README.md", cp["readme"].encode("utf-8"))
+            entries.append({"tool": "machine", "kind": "copy", "path": str(machine / "README.md"),
+                            "sha256": file_sha(cp["readme"]), "created": True})
+            # the hook imports router.py, and Python keeps its compiled form here: `--remove` takes that out too
+            entries.append({"tool": "machine", "kind": "cache", "path": str(machine / "scripts" / "__pycache__"),
+                            "sha256": "", "created": True})
+    except OSError as e:
+        plan["problems"].append(f"This machine's copy could not be written at {machine} ({e}): nothing else was written.")
+        return plan
+    for tool in plan["tools"]:
+        for st in tool["steps"]:
+            if st["kind"] == "same":
+                continue
+            target = pathlib.Path(st.get("file") or st["path"])
+            try:
+                make(st["dirs"], tool["key"])
+                if st["write"]:
+                    if st["existed"]:
+                        _backup(machine, target)
+                    if st["kind"] == "skill":
+                        pathlib.Path(st["path"]).mkdir(exist_ok=True)
+                    if st["text"] is None:
+                        target.unlink()
+                    else:
+                        write_atomic(target, st["text"].encode("utf-8"))
+                    if st.get("after"):
+                        plan["after"].append(st["after"])
+                if st["kind"] == "unhook":
+                    gone.add(("hook", st["path"]))
+                else:
+                    entries.append(_entry(st))
+            except OSError as e:
+                tool["problem"] = f"stopped at {target} ({e}). What was written before it is listed in {MANIFEST}."
+                break
+    new_keys = {(e["kind"], e["path"]) for e in entries}
+    kept = [e for e in plan["_old"] if (str(e["kind"]), str(e["path"])) not in new_keys | gone]
+    order = {"folder": 0, "copy": 1, "cache": 2, "hook": 3, "file": 4, "block": 5, "skill": 6}
+    written = sorted(kept + entries, key=lambda e: (str(e["tool"]), order.get(str(e["kind"]), 9), str(e["path"])))
+    manifest = {"version": VERSION, "machine": str(machine), "written": written}
+    try:
+        write_atomic(machine / MANIFEST, (json.dumps(manifest, indent=1) + "\n").encode("utf-8"))
+    except OSError as e:
+        plan["problems"].append(f"{machine / MANIFEST} could not be written ({e}).")
+    return plan
+
+
+def link_ok(plan: Dict[str, Any]) -> bool:
+    return not plan["problems"] and not any(t["problem"] for t in plan["tools"])
+
+
+def link_lines(plan: Dict[str, Any]) -> List[str]:
+    """What `link` prints: each tool found and each file it would write or change, then the tools it cannot link."""
+    done = plan["apply"]
+    if not done:
+        out = [f"model-effort-router {VERSION}: the plan for this machine. Nothing has been written; add --apply to do it."]
+    elif plan["problems"] or plan["copy"] is None:
+        out = [f"model-effort-router {VERSION}: nothing was written."]
+    else:
+        out = [f"model-effort-router {VERSION}: `link --apply` did this."]
+    out += [f"- {p}" for p in plan["problems"]]
+    if plan["copy"] is not None:
+        out.append(f"This machine's copy: {plan['copy']['path']}: {plan['copy']['say']}.")
+    elif not plan["problems"]:
+        out.append("Nothing can be linked: see the reasons below." if any(t["problem"] for t in plan["tools"])
+                   else "No tool was found on this machine, so there is nothing to link.")
+    for t in plan["tools"]:
+        if t["missing"]:
+            out.append(f"{t['name']}: not installed (no {t['missing']}).")
+            continue
+        if t["problem"] and not t["steps"]:
+            out.append(f"{t['name']}: NOT linked. {t['problem']}")
+            continue
+        out.append(f"{t['name']}: {t['level']}. Found {t['home']}.")
+        for s in t["steps"]:
+            line = f"  - {s['path']}: {s['say']}"
+            if s["kind"] in ("file", "block"):
+                line += f". {s['chars']:,} characters, read in every session"
+            elif s["kind"] == "skill":
+                line += (f". Its name and description ({s['chars']:,} characters) are read in every session; "
+                         "the rest only when it is used")
+            out.append(line + ".")
+        out += [f"  - {n}" for n in t["notes"]]
+        if t["problem"]:
+            out.append(f"  - NOT finished: {t['problem']}")
+    out.append("Levels: " + "; ".join(f"{k} = {v}" for k, v in LEVELS.items()) + ".")
+    if plan["not_possible"]:
+        out.append("Cannot be linked:")
+        out += [f"  - {x}" for x in plan["not_possible"]]
+    if done and plan["copy"] is not None and not plan["problems"]:
+        out += plan["after"]
+        out.append("Start a new session in each tool: they read these files when a session starts. "
+                   "`link --remove` takes everything out again.")
+    if not link_ok(plan):
+        names = [t["name"].split(" (")[0] for t in plan["tools"] if t["problem"]]
+        out.append("Not everything was linked" + (f" ({', '.join(names)})" if names else "") + ": see above.")
+    return out
+
+
+def link_json(plan: Dict[str, Any]) -> Dict[str, Any]:
+    """The plan or the result as JSON, without the texts themselves."""
+    def step(s: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: v for k, v in s.items() if k not in ("text", "readme", "dirs", "files")}
+    out = {k: v for k, v in plan.items() if not k.startswith("_") and k not in ("copy", "tools")}
+    out["ok"] = link_ok(plan)
+    out["copy"] = step(plan["copy"]) if plan["copy"] else None
+    out["tools"] = [{**t, "steps": [step(s) for s in t["steps"]]} for t in plan["tools"]]
+    return out
+
+
+def link_run(cfg: Dict[str, Any], apply: bool = False, **kw: Any) -> Dict[str, Any]:
+    """`link`: the plan, carried out only with apply."""
+    plan = link_plan(cfg, **kw)
+    return link_apply(plan) if apply else plan
+
+
+def _undo(e: Dict[str, Any], machine: pathlib.Path, mark: str) -> str:
+    """Take one thing `link` wrote out again. Returns what was done; raises LinkProblem when it cannot."""
+    p = pathlib.Path(e["path"])
+    kind = e["kind"]
+    if kind == "file":
+        cur = _read_text(p)
+        if cur is None:
+            return f"{p}: already gone."
+        if not e.get("created"):
+            return f"Kept {p}: it was there before `link`."
+        if file_sha(cur) != e.get("sha256"):
+            return f"Kept {p}: it was changed after `link` wrote it. Delete it yourself if you do not want it."
+        p.unlink()
+        return f"Deleted {p}."
+    if kind == "block":
+        cur = _read_text(p)
+        rest = take_block(cur, e.get("before")) if cur is not None else None
+        if rest is None:
+            return f"{p}: no block of ours left in it."
+        if e.get("created") and not rest.strip():
+            p.unlink()
+            return f"Deleted {p} (`link` had made it, and only its block was in it)."
+        _backup(machine, p)
+        write_atomic(p, rest.encode("utf-8"))
+        return f"Took the marked block out of {p}; the rest of the file is as it was."
+    if kind == "hook":
+        data, existed = _hooks_file(p)
+        if not existed or not _has_hooks(data, mark):
+            return f"{p}: no hooks of ours left in it."
+        new = _take_hooks(data, mark)
+        if e.get("created") and not new:
+            p.unlink()
+            return f"Deleted {p} (`link` had made it, and only its hooks were in it)."
+        _backup(machine, p)
+        data_out = (json.dumps(new, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        try:                               # the same settings as before `link`: put back the file as it was, byte for byte
+            first = _backup_path(machine, p).read_bytes()
+            was = json.loads(first.decode("utf-8"))
+            if isinstance(was, dict) and was.get("hooks") == {}:
+                del was["hooks"]
+            if was == new:
+                data_out = first
+        except (OSError, ValueError):
+            pass
+        write_atomic(p, data_out)
+        return f"Took the router's hooks out of {p}; the other settings are as they were."
+    f = p / "SKILL.md"                     # a skill folder
+    cur = _read_text(f) if p.is_dir() else None
+    if cur is None:
+        if p.is_dir() and not any(p.iterdir()) and e.get("created"):
+            p.rmdir()
+        return f"{p}: already gone."
+    if not e.get("created"):
+        return f"Kept {p}: it was there before `link`."
+    if file_sha(cur) != e.get("sha256"):
+        return f"Kept {p}: its SKILL.md was changed after `link` wrote it."
+    f.unlink()
+    if any(p.iterdir()):
+        return f"Deleted {f}; kept the folder {p}, which holds files `link` did not write."
+    p.rmdir()
+    return f"Deleted the skill {p}."
+
+
+def link_remove(home: Optional[pathlib.Path] = None, env: Optional[Dict[str, str]] = None) -> Tuple[bool, List[str]]:
+    """Take out everything link.json lists, and nothing else: its files, its blocks, its hooks, its skill folders,
+    then the machine's copy. A folder that holds anything `link` did not write stays. model-router.json and the
+    backups stay."""
+    env = dict(os.environ) if env is None else env
+    machine = machine_dir(env, (home or pathlib.Path.home()).resolve())
+    if not (machine / MANIFEST).exists():
+        return True, [f"Nothing to remove: `link` has not written anything on this machine (there is no {machine / MANIFEST})."]
+    try:
+        man = read_manifest(machine)
+    except LinkProblem as e:
+        return False, [str(e)]
+    mark = posix(pathlib.Path(str(man.get("machine") or machine)) / "scripts" / "route_agent.py")
+    entries = man["written"]
+    out: List[str] = []
+    left: List[Dict[str, Any]] = []
+    for e in [x for x in entries if x["kind"] in TOOL_KINDS]:
+        try:
+            out.append(_undo(e, machine, mark))
+        except (LinkProblem, OSError) as err:
+            left.append(e)
+            out.append(f"NOT removed: {err}")
+    if left:
+        rest = left + [x for x in entries if x["kind"] not in TOOL_KINDS]
+        try:
+            write_atomic(machine / MANIFEST, (json.dumps({**man, "written": rest}, indent=1) + "\n").encode("utf-8"))
+        except OSError:
+            pass
+        out.append(f"This machine's copy was kept, and {MANIFEST} lists what is left. Fix the files named above and "
+                   "run `link --remove` again.")
+        return False, out
+    for e in [x for x in entries if x["kind"] == "copy"]:
+        p = pathlib.Path(e["path"])
+        try:
+            if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == e.get("sha256"):
+                p.unlink()
+            elif p.exists():
+                out.append(f"Kept {p}: it was changed after `link` wrote it.")
+        except OSError as err:
+            out.append(f"Kept {p} ({err}).")
+    for e in [x for x in entries if x["kind"] == "cache"]:
+        p = pathlib.Path(e["path"])
+        if p.is_dir():
+            for f in p.iterdir():
+                if f.is_file() and re.fullmatch(r"(router|route_agent)\.[\w.-]+\.pyc", f.name):
+                    f.unlink()
+    try:
+        (machine / MANIFEST).unlink()
+    except OSError:
+        pass
+    for e in sorted([x for x in entries if x["kind"] in ("folder", "cache") and x.get("created")],
+                    key=lambda x: len(pathlib.Path(x["path"]).parts), reverse=True):
+        p = pathlib.Path(e["path"])
+        try:
+            if p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+        except OSError:
+            pass
+    out.append(f"Removed this machine's copy ({machine}).")
+    kept = [n for n in (MACHINE_RULES, "backups") if (machine / n).exists()]
+    if kept:
+        words = {MACHINE_RULES: f"{MACHINE_RULES} (your own rules; `link` never deletes it)",
+                 "backups": "backups/ (your files as they were before `link` first changed them)"}
+        out.append(f"Kept in {machine}: " + " and ".join(words[n] for n in kept) + ".")
+    out.append("Start a new session in each tool for the change to show.")
+    return True, out
+
+
+def machine_status(cfg: Dict[str, Any], home: Optional[pathlib.Path] = None,
+                   env: Optional[Dict[str, str]] = None) -> List[str]:
+    """The status lines about the whole machine: who routes every project, and which other tools are linked."""
+    env = os.environ if env is None else env
+    home = (home or pathlib.Path.home()).resolve()
+    out: List[str] = []
+    t = tool_entry(cfg, "claude") or {}
+    th = tool_home(t, home, env)
+    settings = tool_path(t.get("settings", "{home}/settings.json"), home, env, th) if th else None
+    plugin_all = False
+    try:
+        data = json.loads(settings.read_text(encoding="utf-8")) if settings and settings.is_file() else {}
+        plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
+        plugin_all = isinstance(plugins, dict) and plugins.get(PLUGIN_ID) is True
+    except (OSError, ValueError):
+        pass
+    linked = machine_linked(env, home, cfg)
+    if linked and plugin_all:
+        out.append(f"- Every project: routed by this machine's copy ({linked}). WARNING: its hooks are in {settings} "
+                   "and the plugin is also on for the whole machine (the plugin stays silent, so nothing is routed "
+                   "twice). Run `link --apply` once to hand routing to the plugin.")
+    elif plugin_all:
+        out.append("- Every project: routed. The plugin is on for the whole machine.")
+    elif linked:
+        out.append(f"- Every project: routed by this machine's copy ({linked}), through two hooks in {settings}.")
+    else:
+        out.append("- Every project: only where the plugin is on. `link --apply` routes subagents in every project "
+                   "of this machine.")
+    machine = linked or machine_dir(env, home)
+    try:
+        man = read_manifest(machine)
+    except LinkProblem:
+        man = {"written": []}
+    keys: List[str] = []
+    for e in man["written"]:
+        k = str(e.get("tool") or "")
+        if k not in ("", "claude", "machine") and k not in keys and e.get("kind") in TOOL_KINDS:
+            keys.append(k)
+    names = []
+    for k in keys:
+        te = tool_entry(cfg, k) or {}
+        names.append(f"{str(te.get('name', k)).split(' (')[0]} ({te.get('level', '?')})")
+    out.append("- Other tools: " + ", ".join(names) + ". `link` shows the rest." if names
+               else "- Other tools: none linked. `link` shows what it can do for Codex, Antigravity and others.")
+    have = ""
+    try:
+        m = re.search(r'^VERSION = "([^"]+)"', (machine / "scripts" / "router.py").read_text(encoding="utf-8"), re.M)
+        have = m.group(1) if m else ""
+    except OSError:
+        pass
+
+    def num(v: str) -> Tuple[int, ...]:
+        return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+    if have and machine_copy_here() is None and num(have) < num(VERSION):
+        out.append(f"- WARNING: this machine's copy ({machine}) is {have}, older than this {VERSION}. "
+                   "Run `link --apply` from this version to update it.")
+    return out
+
+
+def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]] = None,
+           home: Optional[pathlib.Path] = None) -> Tuple[List[str], bool]:
     """One screen: are the rules loaded, is the hook on, has it routed anything here, does anything override it."""
     hk = cfg["hook"]
     own_rules = (cwd / PROJECT_CONFIG).exists()
+    mine = machine_rules_dir() / MACHINE_RULES
     out = [f"model-effort-router {VERSION}",
            f"- Rules: {PROJECT_CONFIG} (this project's own)" if own_rules
+           else f"- Rules: built in, with this machine's own rules from {mine}." if mine.is_file()
            else "- Rules: built in. Nothing to set up; `init` writes a copy to edit if you want other rules."]
     ladder = ", ".join("/".join(r) for r in cfg["ladder"])
     on = bool(hk.get("enabled", True))
@@ -1395,7 +2374,7 @@ def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]]
     if rows:
         counts: Dict[str, int] = {}
         for r in routed:
-            k = f"{r.get('model')}/{r.get('effort')}"
+            k = chosen_of(r)
             counts[k] = counts.get(k, 0) + 1
         mix = ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])) or "none"
         out.append(f"- Working: yes. The hook has seen {len(rows)} subagent start(s) here and chose the model for "
@@ -1414,6 +2393,7 @@ def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]]
     else:
         out.append("- Team: only your own install routes here. `share` puts a copy into the project, so that "
                    "everyone who opens it is routed with nothing to install.")
+    out += machine_status(cfg, home)
     auto = None if shared_root() is not None else auto_update(cwd)
     if shared_root() is not None:
         out.append("- Updates: the project's copy stays at this version until someone runs `share` again from a newer one.")
@@ -1526,6 +2506,14 @@ def main(argv: List[str]) -> int:
     sh = sub.add_parser("share", help="put a copy of the router into this project, so everyone who opens it is "
                                       "routed with nothing to install")
     sh.add_argument("--remove", action="store_true", help="take the project's copy and its hook out again")
+    lk = sub.add_parser("link", help="route subagents in every project of this machine, and link the router into "
+                                     "your other AI tools (Codex, Antigravity, ...). Shows the plan; writes only with --apply")
+    lk.add_argument("--apply", action="store_true", help="do it")
+    lk.add_argument("--tools", default="", help="only these tools, comma-separated (for example claude,codex)")
+    lk.add_argument("--experimental", action="store_true",
+                    help="also hooks built from a tool's documentation that were never run in that tool")
+    lk.add_argument("--remove", action="store_true", help="take out everything `link` wrote on this machine")
+    lk.add_argument("--json", action="store_true", help="the plan or the result as JSON")
     s = sub.add_parser("score", help="score tasks")
     s.add_argument("tasks", nargs="*", help="task files, owner/repo#N issue references, or - for standard input")
     s.add_argument("--issue", action="append", default=[], help="a GitHub issue: owner/repo#123 or its URL")
@@ -1540,6 +2528,8 @@ def main(argv: List[str]) -> int:
     s.add_argument("--failure-log", type=pathlib.Path,
                    help="with --retry: the failing output; the cause is suggested from it when --cause is not "
                         "given, and the same failure on two models stops the climb")
+    s.add_argument("--tool", help="the AI tool the work runs in (claude, codex, antigravity, ...): the choice on that "
+                                  "tool's own ladder, and the command that starts a worker there")
     s.add_argument("--json", action="store_true")
     sub.add_parser("check-env", help="settings on this machine that would override the choice")
     rc = sub.add_parser("record", help="add a finished task's outcome to the log")
@@ -1581,8 +2571,8 @@ def main(argv: List[str]) -> int:
     try:
         cfg = load_config(a.config)
     except ValueError as e:
-        print(f"{a.config or PROJECT_CONFIG} is not valid JSON ({e}). Subagents are not routed until it is fixed; "
-              "delete the file to go back to the built-in rules.")
+        print(f"{getattr(e, 'path', None) or a.config or PROJECT_CONFIG} is not valid JSON ({e}). Subagents are not "
+              "routed until it is fixed; delete the file to go back to the built-in rules.")
         return 2
     log = pathlib.Path(cfg["log"])
 
@@ -1602,6 +2592,22 @@ def main(argv: List[str]) -> int:
         ok, lines = share(pathlib.Path.cwd(), a.remove)
         print("\n".join(lines))
         return 0 if ok else 1
+    if a.cmd == "link":
+        if a.remove:
+            if a.apply or a.tools or a.experimental:
+                print("--remove takes out everything `link` wrote on this machine; use it on its own.")
+                return 2
+            ok, lines = link_remove()
+            print(json.dumps({"ok": ok, "lines": lines}, indent=1) if a.json else "\n".join(lines))
+            return 0 if ok else 1
+        only = [x.strip() for x in a.tools.split(",") if x.strip()]
+        try:
+            plan = link_run(cfg, a.apply, only=only or None, experimental=a.experimental)
+        except ValueError as e:
+            print(f"{e}.")
+            return 2
+        print(json.dumps(link_json(plan), indent=1) if a.json else "\n".join(link_lines(plan)))
+        return 0 if link_ok(plan) else 1
     if a.cmd == "check-env":
         found = check_env()
         print("\n".join(["Would override the chosen model or effort:", *found]) if found
@@ -1685,6 +2691,22 @@ def main(argv: List[str]) -> int:
             return 1
         return 0
 
+    tool: Optional[Dict[str, Any]] = None
+    if a.tool:
+        tool = tool_entry(cfg, a.tool)
+        known = [k for k, v in (cfg.get("tools") or {}).items() if isinstance(v, dict)]
+        if tool is None:
+            print(f"There is no tool called {a.tool!r}. The tools are: {', '.join(known)}.")
+            return 2
+        if not tool_ladder(cfg, a.tool):
+            print(f"{tool.get('name', a.tool)} has no ladder, so the router cannot name its models. Add one as "
+                  f'{{"tools": {{"{a.tool}": {{"ladder": [[model, effort], ...]}}}}}} (cheapest first; null leaves a part '
+                  f"as the session has it) to {machine_rules_dir() / MACHINE_RULES} or to the project's {PROJECT_CONFIG}.")
+            return 2
+        if a.write and a.tool != "claude":
+            print("--write puts the choice line for Claude Code into the task file, so it cannot go with "
+                  f"--tool {a.tool}. Leave out --write, or use --tool claude.")
+            return 2
     if a.retry and not a.cause and not a.failure_log:
         ap.error("--retry needs --cause worker, environment or task, or --failure-log with the failing output: "
                  "only the worker's own failures move it up")
@@ -1719,7 +2741,16 @@ def main(argv: List[str]) -> int:
         r["reasons"] += notes
         if a.write and t.path is not None:
             write_choice(t.path, r)
-        if a.json:
+        if tool is not None:
+            model, effort = tool_choice(r, cfg, a.tool)
+            cmd = worker_command(tool, model, effort)
+            if a.json:
+                print(json.dumps({"task": t.name, **r, "model": model, "effort": effort, "tool": a.tool, "worker": cmd}))
+            else:
+                print(f"{t.name:<32} model {model or '(as the session has it)'}, effort "
+                      f"{effort or '(as the session has it)'}  score {r['score']:>2}  {'; '.join(r['reasons'])}")
+                print(f"{'':<32} worker: {cmd}")
+        elif a.json:
             print(json.dumps({"task": t.name, **r}))
         else:
             print(f"{t.name:<32} {r['model']:<6} {r['effort']:<6} score {r['score']:>2}  {'; '.join(r['reasons'])}")

@@ -18,6 +18,7 @@ In other words: an explainable **LLM router** (model routing) for Claude Code su
 - **Checks the task before spending.** Vague acceptance criteria and open questions are flagged first: an unclear task fails on every model.
 - **Spend control.** Daily, weekly and monthly budgets with alerts, an optional cap in the hook, and an audit of what the hook actually chose.
 - **Measured.** An outcome log suggests better rules from your own results; the benchmark publishes every run.
+- **Every project, and your other AI tools.** `link` routes subagents in every project on your machine, and puts guided rules and a skill into Codex and Antigravity. Outside Claude Code it is advice, not automatic.
 - **Private.** Nothing about your code or your usage is sent anywhere. `report` prints a short anonymous summary of what was saved, which you may post if you choose.
 - **No dependencies.** Standard-library Python 3.9+, one config file, MIT.
 
@@ -40,13 +41,15 @@ Needs Claude Code and Python 3.9 or later (`python3`, `python`, or the `py` laun
 **Check that it works.** Ask Claude "is the model router working?", or type `/model-effort-router:route-task is the router working?`. The answer is one screen:
 
 ```
-model-effort-router 0.9.0
+model-effort-router 0.10.0
 - Rules: built in. Nothing to set up; `init` writes a copy to edit if you want other rules.
 - Hook: on. Subagents get one of: sonnet/medium, sonnet/high, opus/high, opus/xhigh.
 - Left alone: Explore, claude-code-guide, statusline-setup, calls that name their own model or effort.
 - This machine: no setting overrides the choice.
 - Working: yes. The hook has seen 1 subagent start(s) here and chose the model for 1 (sonnet/medium 1); last on 2026-11-26. Details: `audit`.
 - Team: only your own install routes here. `share` puts a copy into the project, so that everyone who opens it is routed with nothing to install.
+- Every project: routed. The plugin is on for the whole machine.
+- Other tools: none linked. `link` shows what it can do for Codex, Antigravity and others.
 - Updates: by hand (`claude plugin update model-effort-router@model-effort-router`). To make them automatic, ask Claude to switch on automatic updates for the router, or use `/plugin`, Marketplaces.
 - Python: 3.12.4.
 ```
@@ -67,6 +70,53 @@ git commit -m "Route subagents with model-effort-router"
 - A person who also has the plugin is not routed twice: in a project with its own copy, the plugin stays silent.
 - A project's settings apply to sessions started in the folder that holds `.claude/`. Start Claude Code there, or run `share` in each folder people start it in.
 - `share --remove` takes the copy and the hooks out again.
+
+### Every project, and your other AI tools
+
+The plugin routes where it is switched on. One command makes the router work in every project on your machine, whichever editor runs Claude Code, and in the other AI tools you pay for, where that is possible. Ask Claude "put the model router in every project and in my other AI tools", or run it yourself:
+
+```
+python3 scripts/router.py link            # the plan: each tool found, each file it would write. Writes nothing.
+python3 scripts/router.py link --apply    # do it
+python3 scripts/router.py link --remove   # take out everything link wrote
+```
+
+`link --apply` first puts a copy of the router in `~/.model-effort-router/`, a folder that does not move (the plugin's own folder changes its name with every version). Everything it writes points there. It writes only its own files, or a block fenced by `<!-- model-effort-router:start -->` and `<!-- model-effort-router:end -->` in a file you may also write in. It lists all of it in `link.json`, and it keeps a copy of each of your files in `backups/` before it first changes one. Add `--tools claude,codex` to link only some tools.
+
+Each tool gets one of three levels:
+
+- **automatic**: a hook (a small command the tool runs before each sub-agent starts) sets the model and effort. Nobody has to remember anything.
+- **guided**: the tool's agent is told to ask the router, and uses the answer.
+- **on request**: only a skill is there. The tool uses it when a task calls for it.
+
+| Tool | What `link` writes | Level | How it was checked |
+|---|---|---|---|
+| Claude Code: terminal, VS Code, JetBrains, desktop app | two hooks in `~/.claude/settings.json` (none when the plugin is on for the whole machine, which already routes everywhere), and `~/.claude/rules/model-effort-router.md` | automatic | The same hook the plugin runs every day. Run on macOS with Claude Code 2.1.332 on 28 Nov 2026: a real session ran the machine's hook from a settings file (a path with a space in it) and the subagent was routed; a fresh session in an empty folder saw the rules file. Not tried on Windows or Linux |
+| Codex: CLI, editor extension, app (ChatGPT plans) | a marked block in `~/.codex/AGENTS.md` (or in `AGENTS.override.md` when you have one, because Codex then reads only that), and the skill in `~/.agents/skills/` | guided | From Codex's documentation and source code. Nothing was run in Codex |
+| Codex, with `--experimental` | also a hook in `~/.codex/hooks.json` that sets the effort of every agent Codex starts | automatic for sub-agents, never tried | Built from the documentation and never run in Codex. Not written on Windows |
+| Antigravity: app, IDE and `agy` (Google login) | `~/.gemini/config/rules/model-effort-router.md` and the skill in `~/.gemini/config/skills/` | guided | Run on macOS with agy 1.5.18 on 28 Nov 2026: a fresh session saw the rule, ran the router when asked which model a task needs, and gave back its answer. Not tried in the app or the IDE, or on Windows or Linux. Model names from `agy models` on that login |
+| Copilot, Cursor, OpenCode, Amp, Zed, Junie, Devin Desktop, Gemini CLI | the skill in `~/.agents/skills/`, one folder they all read | on request | From each tool's documentation. Not run in any of them |
+| The ChatGPT app (not Codex), Perplexity | nothing | cannot be linked | They have no rules file, hook, skills folder or command line that an outside program can use |
+
+Every fact in this table, with its source and how it was checked: [docs/research/other-tools.md](docs/research/other-tools.md) (checked on 28 November 2026).
+
+What it costs: a rules file is read at the start of every session. With a home folder like `/Users/you`, the Claude Code rules file is about 640 characters, the Codex block about 580 and the Antigravity rule about 560. A skill costs only its name and description (about 470 characters) until it is used.
+
+Plainly:
+- In Claude Code it is automatic.
+- In Codex and Antigravity it is guided. The saving depends on the tool's agent following the rule, and it is not measured.
+- The Codex hook was built from Codex's documentation and has never been run in Codex. Codex skips a new hook until you trust it: type `/hooks` in Codex once.
+- The ChatGPT app and Perplexity cannot be linked.
+
+`score --tool codex` (or `antigravity`) prints the choice on that tool's own ladder and the command that starts a worker there. Codex gets an effort only: its plan pages contradict each other on which models a plan includes, so no model name is safe. To change a tool's ladder for every project, for example to stronger Gemini models on a paid Google plan, write only that field into `~/.model-effort-router/model-router.json`, with the model names `agy models` prints:
+
+```json
+{"tools": {"antigravity": {"ladder": [["<cheapest model>", null], ["<next>", null], ["<next>", null], ["<strongest model>", null]]}}}
+```
+
+`null` leaves that part as the session has it. That file holds your own rules for every project on the machine, the same short way as a project's `.claude/model-router.json`, which is laid over it. `link` never writes or deletes it.
+
+**To take it out:** `link --remove`. It works from `link.json` only: it deletes the files `link` made, takes its blocks and hooks out of your files, deletes its skill folders, then the machine's copy. A file you changed after linking, and any folder that holds something `link` did not write, stay. It keeps `model-router.json` and `backups/` and says so.
 
 ### Updates
 
@@ -219,6 +269,10 @@ python3 scripts/router.py score TASK.md --write --retry 1 --failure-log out.txt 
 python3 scripts/router.py cause out.txt                        # whose failure: worker, environment or task?
 python3 scripts/router.py status                               # one screen: is it on, has it routed anything, does anything override it
 python3 scripts/router.py share                                # put a copy into this project: the whole team is routed, nothing to install
+python3 scripts/router.py link                                 # every project, and your other AI tools: the plan, writes nothing
+python3 scripts/router.py link --apply                         # do it (--tools claude,codex for some; --experimental for the untried Codex hook)
+python3 scripts/router.py link --remove                        # take out everything link wrote
+python3 scripts/router.py score --text "Fix the login timeout" --tool codex   # the choice on Codex's own ladder, and the worker command
 python3 scripts/router.py check-env                            # anything that would override the choice?
 python3 scripts/router.py audit                                # what the hook did: routed, kept, skipped, capped
 python3 scripts/router.py budget                               # spend against your daily, weekly, monthly limits
@@ -243,7 +297,7 @@ You do not have to. To change a rule, write only that rule into `.claude/model-r
 }
 ```
 
-A key you set replaces the default; inside a section only the fields you name change. `init` writes a full copy if you would rather edit one. Everything is there: the ladder (add `["haiku", "low"]` at the bottom or end with `["opus", "max"]`), the thresholds, size and criteria patterns, signals, labels, critical and risk **paths** (globs such as `src/billing/*`), denial words, the assessor, the hook (`enabled`, `skip_agent_types`, `respect_explicit`, `assess`, `runs_log`), the retry limit, the readiness words, the failure-cause patterns, the budget, the mechanical rung and the model prices.
+A key you set replaces the default; inside a section only the fields you name change. Rules for every project on the machine go in `~/.model-effort-router/model-router.json` (after `link`), and a project's file is laid over them. `init` writes a full copy if you would rather edit one. Everything is there: the ladder (add `["haiku", "low"]` at the bottom or end with `["opus", "max"]`), the thresholds, size and criteria patterns, signals, labels, critical and risk **paths** (globs such as `src/billing/*`), denial words, the assessor, the hook (`enabled`, `skip_agent_types`, `respect_explicit`, `assess`, `runs_log`), the retry limit, the readiness words, the failure-cause patterns, the budget, the mechanical rung and the model prices.
 
 ## Learn from your own outcomes
 
@@ -271,6 +325,12 @@ Ask Claude "is the model router working?" (it runs `router.py status`). `router.
 
 **How does my whole team get it without everyone installing a plugin?**
 Run `router.py share` once in the project (or ask Claude to share the router) and commit `.claude/model-effort-router/` and `.claude/settings.json`. Everyone who starts Claude Code in that project is then routed by the project's own copy. Nobody installs or updates anything; the copy changes only when someone commits a newer one.
+
+**Does it work outside Claude Code?**
+Partly. In Claude Code it is automatic. `link` puts a rule and a skill into Codex and Antigravity, and the skill into the tools that read `~/.agents/skills` (Copilot, Cursor, OpenCode and others). There the tool's agent is asked to run the router before it starts a worker or a sub-agent: that is advice, and what it saves is not measured. The ChatGPT app and Perplexity cannot be linked. See [Every project, and your other AI tools](#every-project-and-your-other-ai-tools).
+
+**Does it change my CLAUDE.md?**
+No. `link` writes its own file, `~/.claude/rules/model-effort-router.md`. Claude Code loads every file in `~/.claude/rules/` in every project, exactly like `CLAUDE.md`, so nothing you wrote is touched, and removing it is deleting that one file (`link --remove` does it).
 
 **Do I have to configure anything, or run something for each task?**
 No. After the one-line install every subagent is routed with the built-in rules. A config file, the `**Critical:**` and `**Risk:**` lines, the budget and the outcome log are all optional; each one makes the choice better informed.
@@ -300,7 +360,9 @@ Yes: add `["haiku", "low"]` to the bottom of the ladder. The assessor uses Haiku
 - The default points and thresholds are a starting rule. The benchmark covers bug fixes in open-source Python libraries; your tasks may differ, which is why the outcome log exists.
 - Word patterns are crude. Prefer the explicit `**Critical:**` and `**Risk:**` lines, labels and paths.
 - Passing tests are evidence, not proof. For critical and risky tasks, keep a review.
-- Model names and effort levels follow Claude Code as of November 2026.
+- Model names and effort levels follow Claude Code as of November 2026. The other tools' facts were checked on 28 November 2026 and change often.
+- The guided level (Codex, Antigravity, the shared skill) is advice: the tool's agent may not follow it, and the saving is not measured.
+- In Claude Code's auto mode, a call the hook changes is refused once and sent again: one extra round trip for each routed subagent (seen on 28 Nov 2026).
 
 ## Earlier routing tools
 
