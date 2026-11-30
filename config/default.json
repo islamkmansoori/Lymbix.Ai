@@ -318,6 +318,10 @@
   },
   "state": ".claude/model-router-state.json",
   "keep_run_data_out_of_git": true,
+  "band": {
+    "show": "always",
+    "_about": "The row above the prompt box in Claude Code (the plugin draws it; see README, The switch). show: \"always\", \"when_off\" (only while routing is off here) or \"never\"."
+  },
   "tools": {
     "_about": "Facts about the AI tools that `router.py link` writes into, checked on 2026-11-28 against each vendor's own documentation (sources: docs/research/other-tools.md). Paths and model names change often: check them again before you rely on them. Nothing here was benchmarked. home: the folders tried in order; the first that exists is the tool's home ($NAME is an environment variable, skipped when it is empty; ~ is your home folder). level: automatic (a hook sets the model and effort; nobody has to remember anything), guided (the tool's agent is told to ask the router and uses the answer), on request (only a skill is there; it is used when the task calls for it). ladder: [model, effort] for each rung, cheapest first, matched to the router's own ladder by position (first to first, last to last); null leaves that part as the session has it; \"main\" is the router's own ladder. worker: the parts of the command that starts a separate worker; a part whose value is null is left out. hook: what the hook reads and writes in that tool's call; experimental means it was built from the documentation and never run in that tool, so `link` writes it only with --experimental. To change one field, write only that field, for example {\"tools\": {\"antigravity\": {\"ladder\": [...]}}} in model-router.json in this machine's folder (~/.model-effort-router).",
     "claude": {

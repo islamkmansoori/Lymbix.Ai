@@ -1,6 +1,6 @@
 ---
 name: route-task
-description: Choose the Claude model and effort for a task before handing it to a subagent or a separate worker session, decide what to do when a worker fails, and record how it went. Use when delegating a task written in a file (a story, an issue, a work packet), a GitHub issue or a plain prompt; when a worker or its tests fail and you must decide between retrying, a stronger model, fixing the environment or asking a person; when a task is finished; or when the user asks which model or effort a task should run on, whether the router is working, what it chose, or how much is being spent; or when the user wants the whole team or project to get the router without installing it, or wants its updates to be automatic; or when the user wants to share what the router saved, or asks what other people save with it; or when the user wants the router in every project on the machine, or in their other AI tools (Codex, Antigravity, Copilot, Cursor and others).
+description: Choose the Claude model and effort for a task before handing it to a subagent or a separate worker session, decide what to do when a worker fails, and record how it went. Use when delegating a task written in a file (a story, an issue, a work packet), a GitHub issue or a plain prompt; when a worker or its tests fail and you must decide between retrying, a stronger model, fixing the environment or asking a person; when a task is finished; or when the user asks which model or effort a task should run on, whether the router is working, what it chose, or how much is being spent; or when the user wants automatic routing switched off or on; or when the user wants the whole team or project to get the router without installing it, or wants its updates to be automatic; or when the user wants to share what the router saved, or asks what other people save with it; or when the user wants the router in every project on the machine, or in their other AI tools (Codex, Antigravity, Copilot, Cursor and others).
 argument-hint: "[task file | owner/repo#123 | \"prompt\"]"
 ---
 
@@ -52,6 +52,13 @@ A warning means what ran differs from what was chosen: run `check-env` on that m
 - `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" audit`: how many subagent starts the hook routed, kept as the caller set them, skipped or capped.
 - `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" budget`: API-equivalent spend today, this week and this month against the limits in the config (exit 1 when one is passed).
 - `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" savings --since <YYYY-MM-DD>`: what the mix of models saved against running everything on the baseline model.
+
+## When the user wants routing off or on, or asks whether it is on
+
+- `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" routing`: whether automatic routing is on in this folder, and what set it.
+- `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" routing off` (or `routing on`): switches it in this folder, for this user alone. It writes one field to `.claude/model-router.local.json`, which git ignores on this machine; no shared file is changed. Off means subagents run on the session's own model and effort. Show what it printed.
+- The user can do the same without you: the `Turn off` button in the row above the prompt box, or `/routing off`. Say so once.
+- To stop the router everywhere or for good, that is a different thing: `link --remove`, `share --remove` or uninstalling the plugin. Ask which they mean before doing any of those.
 
 ## New project
 

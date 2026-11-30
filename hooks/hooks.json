@@ -1,5 +1,8 @@
 {
   "description": "Route each subagent to a Claude model and effort chosen from its task (model-effort-router).",
+  "modules": [
+    "./band.tsx"
+  ],
   "hooks": {
     "PreToolUse": [
       {

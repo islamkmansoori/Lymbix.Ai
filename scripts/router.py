@@ -54,6 +54,9 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 HERE = pathlib.Path(__file__).resolve().parent
 DEFAULT_CONFIG = HERE.parent / "config" / "default.json"
 PROJECT_CONFIG = pathlib.Path(".claude") / "model-router.json"
+# Yours alone: this project on this machine, laid over the project's rules and kept out of git. `routing off`
+# writes its switch here, so a project's shared rules file is never changed by one person's choice.
+LOCAL_CONFIG = pathlib.Path(".claude") / "model-router.local.json"
 PROJECT_SETTINGS = pathlib.Path(".claude") / "settings.json"   # Claude Code's own project settings
 PLUGIN_ID = "model-effort-router@model-effort-router"
 # `share` puts a copy of the router into a project, so that everyone who opens the project is routed with nothing
@@ -87,7 +90,7 @@ def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, 
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -140,23 +143,34 @@ def lay_over(cfg: Dict[str, Any], own: Dict[str, Any]) -> None:
             cfg[k] = v
 
 
-def load_config(path: Optional[pathlib.Path] = None, machine: Optional[pathlib.Path] = None) -> Dict[str, Any]:
+def rules_file(p: pathlib.Path) -> Optional[Dict[str, Any]]:
+    """One rules file as written, or None when it is not there. ConfigError when it cannot be read."""
+    if not p.exists():
+        return None
+    try:
+        own = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise ConfigError(p, str(e)) from None
+    if not isinstance(own, dict):
+        raise ConfigError(p, "it has to be a JSON object: { ... }")
+    return own
+
+
+def load_config(path: Optional[pathlib.Path] = None, machine: Optional[pathlib.Path] = None,
+                local: bool = True) -> Dict[str, Any]:
     """The bundled default rules, then this machine's model-router.json (in the machine's folder, see `link`), then
-    the project's .claude/model-router.json, each laid over the one before when it exists.
+    the project's .claude/model-router.json, then (unless `local` is False) your own model-router.local.json beside
+    it, each laid over the one before when it exists.
 
     A key a file sets replaces the default. Inside a section (hook, budget, risk, critical, ...) only the fields the
     file names change, so a short file such as {"mechanical": {"enabled": true}} is enough."""
     cfg: Dict[str, Any] = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8"))
-    for p in ((machine or machine_rules_dir()) / MACHINE_RULES, path or PROJECT_CONFIG):
-        if not p.exists():
-            continue
-        try:
-            own = json.loads(p.read_text(encoding="utf-8"))
-        except ValueError as e:
-            raise ConfigError(p, str(e)) from None
-        if not isinstance(own, dict):
-            raise ConfigError(p, "it has to be a JSON object: { ... }")
-        lay_over(cfg, own)
+    project = path or PROJECT_CONFIG
+    files = [(machine or machine_rules_dir()) / MACHINE_RULES, project]
+    for p in files + ([project.with_name(LOCAL_CONFIG.name)] if local else []):
+        own = rules_file(p)
+        if own is not None:
+            lay_over(cfg, own)
     return cfg
 
 
@@ -1330,13 +1344,18 @@ def project_copy(cwd: pathlib.Path, env: Optional[Dict[str, str]] = None) -> Opt
     return None
 
 
-def shared_version(root: pathlib.Path) -> str:
-    """The version of the copy a project carries, read from its router.py."""
+def version_in(script: pathlib.Path) -> str:
+    """The version a router.py at this path states; "" when it cannot be read."""
     try:
-        m = re.search(r'^VERSION = "([^"]+)"', (root / SHARED_DIR / "scripts" / "router.py").read_text(encoding="utf-8"), re.M)
+        m = re.search(r'^VERSION = "([^"]+)"', script.read_text(encoding="utf-8"), re.M)
     except OSError:
         return ""
     return m.group(1) if m else ""
+
+
+def shared_version(root: pathlib.Path) -> str:
+    """The version of the copy a project carries, read from its router.py."""
+    return version_in(root / SHARED_DIR / "scripts" / "router.py")
 
 
 def share(project: pathlib.Path, remove: bool = False, source: Optional[pathlib.Path] = None) -> Tuple[bool, List[str]]:
@@ -1460,6 +1479,7 @@ TOOL_KINDS = ("file", "block", "hook", "skill")
 
 
 LINK_SINCE = (0, 10, 0)   # the first version whose plugin stays silent on a linked machine
+SWITCH_SINCE = (0, 11, 0)  # the first version that reads the switch (`routing off`, LOCAL_CONFIG)
 
 
 def older_plugin(claude_home: pathlib.Path) -> str:
@@ -2340,6 +2360,124 @@ def machine_status(cfg: Dict[str, Any], home: Optional[pathlib.Path] = None,
     return out
 
 
+# ---- the switch: automatic routing on or off in one folder, for one person -----------------------------------------
+
+LOG_TAIL = 262144   # bytes read from the end of the hook's log to find the newest routed subagent
+
+
+def last_routed(path: pathlib.Path, session: str = "") -> Tuple[Optional[Dict[str, Any]], int]:
+    """The newest subagent the hook routed and how many it routed, from the end of its log: this session's when one
+    is named, else all of them. Only the last part of a long log is read."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - LOG_TAIL))
+            lines = fh.read().decode("utf-8", errors="ignore").splitlines()
+    except OSError:
+        return None, 0
+    routed: List[Dict[str, Any]] = []
+    for ln in lines[1:] if size > LOG_TAIL else lines:      # the first line of a cut is not whole
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("action") == "routed" and (not session or r.get("session") == session):
+            routed.append(r)
+    return (routed[-1] if routed else None), len(routed)
+
+
+def routing_state(cwd: pathlib.Path, path: Optional[pathlib.Path] = None, env: Optional[Dict[str, str]] = None,
+                  home: Optional[pathlib.Path] = None, session: str = "") -> Dict[str, Any]:
+    """Is automatic routing on in this folder, where that is set, who routes here, and whether the switch can change it.
+
+    `where` names the file that decides: "switch" (your own model-router.local.json), "project" (the project's rules
+    file), "machine" (this machine's rules file) or "default". `by` names the copy that routes here: "project" (the
+    project's own copy), "machine" (this machine's copy) or "plugin". The switch works only when that copy is new
+    enough to read it; `can_switch` says so and `why` says what to do."""
+    project = path or cwd / PROJECT_CONFIG
+    cfg = load_config(project)
+    where = "default"
+    for name, p in (("switch", project.with_name(LOCAL_CONFIG.name)), ("project", project),
+                    ("machine", machine_rules_dir() / MACHINE_RULES)):
+        hk = (rules_file(p) or {}).get("hook")
+        if isinstance(hk, dict) and "enabled" in hk:
+            where = name
+            break
+    copy = project_copy(cwd, env)
+    if shared_root() is not None:
+        by, theirs = "project", VERSION
+    elif copy is not None:
+        by, theirs = "project", shared_version(copy)
+    elif machine_copy_here() is not None:
+        by, theirs = "machine", VERSION
+    else:
+        linked = machine_linked(env, home, cfg)
+        by, theirs = ("machine", version_in(linked / "scripts" / "router.py")) if linked else ("plugin", VERSION)
+    old = bool(theirs) and tuple(int(x) for x in re.findall(r"\d+", theirs)[:3]) < SWITCH_SINCE
+    why = ""
+    if old:
+        why = (f"This project's own copy of the router is {theirs} and does not read the switch. Run `share` from "
+               f"{VERSION} or later to update it." if by == "project" else
+               f"This machine's copy of the router is {theirs} and does not read the switch. Run `link --apply` from "
+               f"{VERSION} or later to update it.")
+    last, count = last_routed(cwd / cfg["hook"]["runs_log"], session)
+    return {"on": bool(cfg["hook"].get("enabled", True)), "where": where, "by": by, "by_version": theirs,
+            "can_switch": not old, "why": why, "band": str((cfg.get("band") or {}).get("show", "always")),
+            "last": {"chosen": chosen_of(last), "time": str(last.get("time", ""))} if last else None,
+            "count": count, "version": VERSION}
+
+
+def set_routing(cwd: pathlib.Path, want: bool, path: Optional[pathlib.Path] = None) -> Tuple[bool, List[str]]:
+    """Switch automatic routing on or off in this folder, for you alone: one field in model-router.local.json.
+
+    The project's shared rules file and this machine's rules file are never changed. When they already say what is
+    wanted, the switch is taken out again (and the file with it when nothing else is in it); otherwise the switch
+    says it over them. The file is kept out of git on this machine."""
+    project = path or cwd / PROJECT_CONFIG
+    local = project.with_name(LOCAL_CONFIG.name)
+    try:
+        mine = rules_file(local) or {}
+        below = load_config(project, local=False)
+    except ConfigError as e:
+        return False, [f"{e.path} is not valid JSON ({e}). Fix it or delete it, then switch again."]
+    hook = dict(mine["hook"]) if isinstance(mine.get("hook"), dict) else {}
+    if bool(below["hook"].get("enabled", True)) == want:
+        hook.pop("enabled", None)
+    else:
+        hook["enabled"] = want
+    mine = {k: v for k, v in mine.items() if k != "hook"}
+    if hook:
+        mine["hook"] = hook
+    try:
+        if mine:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(local, (json.dumps(mine, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            if below.get("keep_run_data_out_of_git", True):
+                keep_out_of_git(cwd, [local.name])
+        elif local.exists():
+            local.unlink()
+    except OSError as e:
+        return False, [f"Could not write {local} ({e}). Nothing was switched."]
+    return True, []
+
+
+def routing_lines(st: Dict[str, Any]) -> List[str]:
+    """The switch's answer in words."""
+    if st["on"]:
+        out = ["Automatic routing: ON in this folder. Each subagent gets its model and effort from the router."
+               + (f" Your switch ({LOCAL_CONFIG}) says so, over the rules file." if st["where"] == "switch" else ""),
+               "Turn it off: `routing off`. That is for you alone, in this folder; no shared file is changed."]
+    else:
+        src = {"switch": f"your switch, {LOCAL_CONFIG}", "project": f"`hook.enabled` in {PROJECT_CONFIG}",
+               "machine": "`hook.enabled` in this machine's rules file"}.get(st["where"], "the rules")
+        out = [f"Automatic routing: OFF in this folder ({src}). Subagents run on the session's own model and effort.",
+               "Turn it on: `routing on`." + ("" if st["where"] == "switch" else " That is for you alone, in this folder.")]
+    if not st["can_switch"]:
+        out.append("WARNING: " + st["why"])
+    return out
+
+
 def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]] = None,
            home: Optional[pathlib.Path] = None) -> Tuple[List[str], bool]:
     """One screen: are the rules loaded, is the hook on, has it routed anything here, does anything override it."""
@@ -2352,7 +2490,13 @@ def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]]
            else "- Rules: built in. Nothing to set up; `init` writes a copy to edit if you want other rules."]
     ladder = ", ".join("/".join(r) for r in cfg["ladder"])
     on = bool(hk.get("enabled", True))
+    try:
+        switch = ((rules_file(cwd / LOCAL_CONFIG) or {}).get("hook") or {}).get("enabled")
+    except (ConfigError, AttributeError):
+        switch = None
     out.append(f"- Hook: on. Subagents get one of: {ladder}." if on
+               else f"- Hook: OFF by your switch ({LOCAL_CONFIG}). Subagents are not routed. `routing on` turns it "
+                    "back on." if switch is False
                else f"- Hook: OFF in {PROJECT_CONFIG} (`hook.enabled`). Subagents are not routed.")
     left = list(hk.get("skip_agent_types", [])) + (["calls that name their own model or effort"]
                                                    if hk.get("respect_explicit", True) else [])
@@ -2531,6 +2675,11 @@ def main(argv: List[str]) -> int:
     s.add_argument("--tool", help="the AI tool the work runs in (claude, codex, antigravity, ...): the choice on that "
                                   "tool's own ladder, and the command that starts a worker there")
     s.add_argument("--json", action="store_true")
+    rt = sub.add_parser("routing", help="see or switch automatic routing in this folder, for you alone: "
+                                        "`routing`, `routing off`, `routing on`")
+    rt.add_argument("switch", nargs="?", choices=("on", "off"))
+    rt.add_argument("--session", default="", help="count only the subagents this session started")
+    rt.add_argument("--json", action="store_true")
     sub.add_parser("check-env", help="settings on this machine that would override the choice")
     rc = sub.add_parser("record", help="add a finished task's outcome to the log")
     rc.add_argument("task", help="the task file or owner/repo#N")
@@ -2571,8 +2720,9 @@ def main(argv: List[str]) -> int:
     try:
         cfg = load_config(a.config)
     except ValueError as e:
-        print(f"{getattr(e, 'path', None) or a.config or PROJECT_CONFIG} is not valid JSON ({e}). Subagents are not "
-              "routed until it is fixed; delete the file to go back to the built-in rules.")
+        bad = (f"{getattr(e, 'path', None) or a.config or PROJECT_CONFIG} is not valid JSON ({e}). Subagents are not "
+               "routed until it is fixed; delete the file to go back to the built-in rules.")
+        print(json.dumps({"error": bad}) if getattr(a, "json", False) and a.cmd == "routing" else bad)
         return 2
     log = pathlib.Path(cfg["log"])
 
@@ -2588,6 +2738,13 @@ def main(argv: List[str]) -> int:
         lines, fine = status(pathlib.Path.cwd(), cfg)
         print("\n".join(lines))
         return 0 if fine else 1
+    if a.cmd == "routing":
+        here = pathlib.Path.cwd()
+        project = a.config or here / PROJECT_CONFIG
+        ok, said = set_routing(here, a.switch == "on", project) if a.switch else (True, [])
+        st = routing_state(here, project, session=a.session)
+        print(json.dumps({**st, "ok": ok, "problem": " ".join(said)}) if a.json else "\n".join(said + routing_lines(st)))
+        return 0 if ok else 1
     if a.cmd == "share":
         ok, lines = share(pathlib.Path.cwd(), a.remove)
         print("\n".join(lines))

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.11.0
+A row above the prompt box says that routing is on, and one press switches it off.
+- The row: in Claude Code, above the prompt box, `Automatic routing: on · last subagent: sonnet/medium` with a `Turn off` button; after a press, `Automatic routing: off in this folder` with `Turn on`. Claude Code draws it in the terminal, the VS Code extension, the desktop app and the mobile app. It is one file, `hooks/band.tsx`, named in `hooks/hooks.json` under `modules`.
+- `/routing`, `/routing off`, `/routing on`: the same from the keyboard.
+- `routing`, `routing off`, `routing on` on the command line (`--json` for programs, `--session` to count one session's subagents). The row and the slash command run this and nothing else, so there is one answer.
+- The switch is one person's, in one folder: `hook.enabled` in `.claude/model-router.local.json`, written with a temporary file and a rename, and kept out of git on that machine. The project's shared rules file and the machine's rules file are never changed. When they already say what is wanted, the field is taken out again, and the file with it when it is empty.
+- `.claude/model-router.local.json` is a fourth rules file, laid over the project's: your own rules for one project that a team should not get. A file that is not valid JSON switches nothing and the hook stays silent, as with the other rules files.
+- Off means the hook leaves every subagent alone: each runs on the session's own model and effort. `status` says when it is your switch that turned the hook off.
+- Where an older copy routes (a project's own copy or the machine's copy before 0.11.0), the switch cannot act: the row shows no button and says how to update that copy.
+- `band.show` in the rules: `always` (the default), `when_off` or `never`.
+- An older Claude Code ignores the module and routes as before: 2.1.100 loaded the two command hooks from the new `hooks/hooks.json`.
+- Checked by running, on macOS with Claude Code 2.1.332 on 30 November 2026: the module loaded in a real session, and `/routing off` and `/routing on` wrote and removed the switch there; six tests draw the row and press its button through Claude Code's plugin test kit on all four surfaces (`claude plugin test .`).
+- Not checked: nobody has looked at the row on a screen yet, in any of the four places. Windows and Linux were not tried. Claude Code calls this part of its plugin interface early access, so it may change between releases; routing does not depend on it.
+- 258 checks (was 247), and 6 tests for the row.
+
 ## 0.10.0
 The router in every project on the machine, and as advice in the other AI tools a user pays for.
 - `link`: one command for the whole machine. Without `--apply` it prints the plan and writes nothing: each tool it found, each file it would write or change, the characters each standing text costs per session, and the tools it cannot link. `--apply` does it, `--tools claude,codex` limits it to some tools, `--json` prints the plan or the result as JSON, and `--remove` takes out everything it wrote.

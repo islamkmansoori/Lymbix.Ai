@@ -41,7 +41,7 @@ Needs Claude Code and Python 3.9 or later (`python3`, `python`, or the `py` laun
 **Check that it works.** Ask Claude "is the model router working?", or type `/model-effort-router:route-task is the router working?`. The answer is one screen:
 
 ```
-model-effort-router 0.10.0
+model-effort-router 0.11.0
 - Rules: built in. Nothing to set up; `init` writes a copy to edit if you want other rules.
 - Hook: on. Subagents get one of: sonnet/medium, sonnet/high, opus/high, opus/xhigh.
 - Left alone: Explore, claude-code-guide, statusline-setup, calls that name their own model or effort.
@@ -117,6 +117,23 @@ Plainly:
 `null` leaves that part as the session has it. That file holds your own rules for every project on the machine, the same short way as a project's `.claude/model-router.json`, which is laid over it. `link` never writes or deletes it.
 
 **To take it out:** `link --remove`. It works from `link.json` only: it deletes the files `link` made, takes its blocks and hooks out of your files, deletes its skill folders, then the machine's copy. A file you changed after linking, and any folder that holds something `link` did not write, stay. It keeps `model-router.json` and `backups/` and says so.
+
+### See that it is on, and switch it off
+
+In Claude Code a row sits above the prompt box:
+
+```
+Automatic routing: on · last subagent: sonnet/medium   [ Turn off ]
+```
+
+One press switches routing off in this folder, and the row then reads `Automatic routing: off in this folder [ Turn on ]`. From the keyboard: `/routing`, `/routing off`, `/routing on`. From a shell: `python3 scripts/router.py routing off`.
+
+- **What off means.** The hook leaves every subagent alone, so each runs on the session's own model and effort, as it would without the router. Scoring from the command line still works.
+- **Whose switch it is.** Yours alone, in this folder: one field in `.claude/model-router.local.json`, which git is told to ignore on your machine. The project's shared `.claude/model-router.json` is never changed, so one person's switch does not reach a team. Switching back on removes the field, and the file with it when nothing else is in it.
+- **Hiding the row.** `{"band": {"show": "when_off"}}` in a rules file shows it only while routing is off here; `"never"` hides it.
+- **What the row is.** One file, `hooks/band.tsx`. It draws and it asks; every answer comes from `router.py routing`, so the row, the command line and the hook cannot disagree. Claude Code draws such a row in the terminal, the VS Code extension, the desktop app and the mobile app.
+- **Which Claude Code.** One that loads a plugin's hooks module (checked on 2.1.332). An older one ignores the file and routes as before (checked on 2.1.100); there, use `routing off` from a shell.
+- **Which copy.** The row comes with the plugin. A project's own copy (`share`) and the machine's copy (`link`) route without it. The switch works for them from 0.11.0 on, and the row says so when the copy that routes is older.
 
 ### Updates
 
@@ -268,6 +285,8 @@ python3 scripts/router.py score TASK.md --write --retry 1 --cause worker
 python3 scripts/router.py score TASK.md --write --retry 1 --failure-log out.txt   # the cause is suggested from the output
 python3 scripts/router.py cause out.txt                        # whose failure: worker, environment or task?
 python3 scripts/router.py status                               # one screen: is it on, has it routed anything, does anything override it
+python3 scripts/router.py routing                              # is automatic routing on in this folder?
+python3 scripts/router.py routing off                          # switch it off here, for you alone (routing on: back on)
 python3 scripts/router.py share                                # put a copy into this project: the whole team is routed, nothing to install
 python3 scripts/router.py link                                 # every project, and your other AI tools: the plan, writes nothing
 python3 scripts/router.py link --apply                         # do it (--tools claude,codex for some; --experimental for the untried Codex hook)
@@ -297,7 +316,7 @@ You do not have to. To change a rule, write only that rule into `.claude/model-r
 }
 ```
 
-A key you set replaces the default; inside a section only the fields you name change. Rules for every project on the machine go in `~/.model-effort-router/model-router.json` (after `link`), and a project's file is laid over them. `init` writes a full copy if you would rather edit one. Everything is there: the ladder (add `["haiku", "low"]` at the bottom or end with `["opus", "max"]`), the thresholds, size and criteria patterns, signals, labels, critical and risk **paths** (globs such as `src/billing/*`), denial words, the assessor, the hook (`enabled`, `skip_agent_types`, `respect_explicit`, `assess`, `runs_log`), the retry limit, the readiness words, the failure-cause patterns, the budget, the mechanical rung and the model prices.
+A key you set replaces the default; inside a section only the fields you name change. Rules for every project on the machine go in `~/.model-effort-router/model-router.json` (after `link`), and a project's file is laid over them. Rules of your own for one project, which the team should not get, go in `.claude/model-router.local.json`: it is laid over the project's file and kept out of git (the switch writes its one field there). `init` writes a full copy if you would rather edit one. Everything is there: the ladder (add `["haiku", "low"]` at the bottom or end with `["opus", "max"]`), the thresholds, size and criteria patterns, signals, labels, critical and risk **paths** (globs such as `src/billing/*`), denial words, the assessor, the hook (`enabled`, `skip_agent_types`, `respect_explicit`, `assess`, `runs_log`), the retry limit, the readiness words, the failure-cause patterns, the budget, the mechanical rung and the model prices.
 
 ## Learn from your own outcomes
 
@@ -322,6 +341,9 @@ Set `"budget": {"daily": 20, "throttle": true}` in `.claude/model-router.json`. 
 
 **How do I know the router is really choosing my subagents' models?**
 Ask Claude "is the model router working?" (it runs `router.py status`). `router.py audit` gives the detail from the hook's log: how many subagent starts it routed, how many kept a model the caller set, how many were skipped, and whether a machine setting overrode the choice.
+
+**How do I switch the router off for a while?**
+Press `Turn off` in the row above the prompt box, type `/routing off`, or run `router.py routing off`. That switches it off in this folder, for you alone: subagents then run on the session's own model and effort. `Turn on`, `/routing on` or `routing on` brings it back. Nothing shared is changed, and nothing is uninstalled.
 
 **How does my whole team get it without everyone installing a plugin?**
 Run `router.py share` once in the project (or ask Claude to share the router) and commit `.claude/model-effort-router/` and `.claude/settings.json`. Everyone who starts Claude Code in that project is then routed by the project's own copy. Nobody installs or updates anything; the copy changes only when someone commits a newer one.
@@ -363,6 +385,9 @@ Yes: add `["haiku", "low"]` to the bottom of the ladder. The assessor uses Haiku
 - Model names and effort levels follow Claude Code as of November 2026. The other tools' facts were checked on 28 November 2026 and change often.
 - The guided level (Codex, Antigravity, the shared skill) is advice: the tool's agent may not follow it, and the saving is not measured.
 - In Claude Code's auto mode, a call the hook changes is refused once and sent again: one extra round trip for each routed subagent (seen on 28 Nov 2026).
+- The row above the prompt box uses the part of Claude Code's plugin interface that Claude Code calls early access: it may change between releases, and the row may then be missing until an update. Routing does not depend on it.
+- How the row was checked (macOS, Claude Code 2.1.332, 30 Nov 2026): its six tests draw it and press its button through Claude Code's own plugin test kit on the terminal, desktop, VS Code and mobile surfaces, and `/routing off` and `/routing on` switched a real session. Nobody had looked at the row on a screen when this was written.
+- While routing is off, the rules file `link` wrote still tells Claude that a hook chooses the model. Claude then names no model, and each subagent runs on the session's own.
 
 ## Earlier routing tools
 

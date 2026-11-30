@@ -1331,9 +1331,10 @@ def main() -> int:
     check("link" not in shipped_cmds and "link_" not in (ROOT / "scripts" / "route_agent.py").read_text(encoding="utf-8"),
           "the plugin's hooks and the hook script never call link")
 
-    # 18. the plugin's hooks.json is byte for byte what hook_commands() builds
+    # 18. the plugin's hooks.json is byte for byte what hook_commands() builds, with the band's module named first
     hc = router.hook_commands("${CLAUDE_PLUGIN_ROOT}/scripts/route_agent.py")
     built = {"description": "Route each subagent to a Claude model and effort chosen from its task (model-effort-router).",
+             "modules": ["./band.tsx"],
              "hooks": {"PreToolUse": [{"matcher": "Agent", "hooks": [{"type": "command", "command": hc["route"], "timeout": 15}]}],
                        "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": hc["check"], "timeout": 10}]}]}}
     check((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8") == json.dumps(built, indent=2) + "\n",
@@ -1390,6 +1391,109 @@ def main() -> int:
           and "The plugin installed here" not in new22 and router.link_ok(bad22)
           and router.older_plugin(h22 / "nowhere") == "",
           "an older plugin is named in the plan; a current one, or a list that cannot be read, is not", old22)
+
+    print("== the switch: routing on or off in one folder, for one person")
+    import subprocess
+    quiet = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+    sw = pathlib.Path(tempfile.mkdtemp(prefix="switch-")).resolve()
+    subprocess.run(["git", "init", "-q", str(sw)], check=False, capture_output=True)
+    local = sw / router.LOCAL_CONFIG
+    shared = sw / router.PROJECT_CONFIG
+    evs = {"tool_name": "Agent", "cwd": str(sw), "session_id": "one",
+           "tool_input": {"description": "Fix a typo", "prompt": "Fix the typo in the README.", "subagent_type": "general-purpose"}}
+
+    # 1. off: one field in the local file, the hook is silent, nothing shared is written, git ignores the file
+    ok1, _ = router.set_routing(sw, False)
+    st1 = router.routing_state(sw, env=quiet)
+    exclude = sw / ".git" / "info" / "exclude"
+    check(ok1 and json.loads(local.read_text(encoding="utf-8")) == {"hook": {"enabled": False}} and run_hook(evs) == ""
+          and not st1["on"] and st1["where"] == "switch" and st1["can_switch"] and not shared.exists()
+          and (not exclude.parent.exists() or router.LOCAL_CONFIG.name in exclude.read_text(encoding="utf-8")),
+          "`routing off` writes one field of your own, the hook stays silent, and no shared file is touched", st1)
+    lines1, fine1 = router.status(sw, router.load_config(shared))
+    check(not fine1 and "OFF by your switch" in "\n".join(lines1), "status says it is your switch that turned it off", lines1[:4])
+    check(router.load_config(shared, local=False)["hook"]["enabled"] is True, "the rules read without the local file leave it out")
+
+    # 2. on again: the switch is taken out, the file with it, and the hook routes
+    ok2, _ = router.set_routing(sw, True)
+    out2 = run_hook(evs)
+    st2 = router.routing_state(sw, env=quiet, session="one")
+    check(ok2 and not local.exists() and '"model"' in out2 and st2["on"] and st2["where"] == "default"
+          and st2["count"] == 1 and st2["last"] and st2["last"]["chosen"] == "sonnet/medium"
+          and router.routing_state(sw, env=quiet, session="another")["count"] == 0 and st2["band"] == "always",
+          "`routing on` removes the switch, the hook routes again, and the state names this session's last choice", st2)
+
+    # 3. the project's own rules say off: `on` says it over them for you alone, and their file is not changed
+    shared.write_text('{"hook": {"enabled": false}}', encoding="utf-8")
+    before3 = shared.read_bytes()
+    off3 = router.routing_state(sw, env=quiet)
+    ok3, _ = router.set_routing(sw, True)
+    on3 = router.routing_state(sw, env=quiet)
+    routed3 = '"model"' in run_hook(evs)
+    mid3 = json.loads(local.read_text(encoding="utf-8"))
+    ok3b, _ = router.set_routing(sw, False)
+    back3 = router.routing_state(sw, env=quiet)
+    check(not off3["on"] and off3["where"] == "project" and ok3 and on3["on"] and on3["where"] == "switch" and routed3
+          and mid3 == {"hook": {"enabled": True}} and ok3b and not local.exists() and not back3["on"]
+          and back3["where"] == "project" and shared.read_bytes() == before3,
+          "over a project's rules that say off, the switch turns routing on for you alone; their file stays as it was", on3)
+    shared.unlink()
+
+    # 4. other rules of your own in the local file are kept; they are laid over the project's
+    local.write_text('{"mechanical": {"enabled": true}, "hook": {"skip_agent_types": ["Plan"]}}', encoding="utf-8")
+    router.set_routing(sw, False)
+    kept_off = json.loads(local.read_text(encoding="utf-8"))
+    router.set_routing(sw, True)
+    kept_on = json.loads(local.read_text(encoding="utf-8"))
+    laid = router.load_config(shared)
+    check(kept_off == {"mechanical": {"enabled": True}, "hook": {"skip_agent_types": ["Plan"], "enabled": False}}
+          and kept_on == {"mechanical": {"enabled": True}, "hook": {"skip_agent_types": ["Plan"]}}
+          and laid["mechanical"]["enabled"] is True and laid["hook"]["skip_agent_types"] == ["Plan"],
+          "the switch changes one field and keeps the rest of your local rules", kept_on)
+
+    # 5. a local file that cannot be read: nothing is switched, the hook stays silent, the command line says why
+    local.write_text("{broken", encoding="utf-8")
+    ok5, said5 = router.set_routing(sw, False)
+    here = os.getcwd()
+    os.chdir(sw)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            code5 = router.main(["routing", "--json"])
+        bad5 = buf.getvalue()
+        local.unlink()
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            code_off = router.main(["routing", "off"])
+        text_off = buf.getvalue()
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            code_on = router.main(["routing", "on", "--json", "--session", "one"])
+        json_on = json.loads(buf.getvalue())
+    finally:
+        os.chdir(here)
+    check(not ok5 and "not valid JSON" in said5[0] and code5 == 2 and "not valid JSON" in json.loads(bad5)["error"],
+          "a local file that is not valid JSON switches nothing, and `routing --json` says so as JSON", bad5)
+    check(code_off == 0 and "Automatic routing: OFF in this folder (your switch" in text_off and "`routing on`" in text_off
+          and code_on == 0 and json_on["on"] and json_on["ok"] and json_on["count"] >= 1 and not local.exists(),
+          "the command line: `routing off` and `routing on` switch this folder and answer in words or JSON", text_off)
+
+    # 6. where an older copy routes, the switch cannot act, and the state says what to do
+    for ver, can in (("0.10.0", False), (router.VERSION, True)):
+        oc = pathlib.Path(tempfile.mkdtemp(prefix="oldcopy-")).resolve()
+        (oc / router.SHARED_DIR / "scripts").mkdir(parents=True)
+        (oc / router.SHARED_MARK).write_text("# the project's own copy\n", encoding="utf-8")
+        (oc / router.SHARED_DIR / "scripts" / "router.py").write_text(f'VERSION = "{ver}"\n', encoding="utf-8")
+        (oc / router.PROJECT_SETTINGS).write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": router.SHARED_MARK}]}]}}), encoding="utf-8")
+        st6 = router.routing_state(oc, env=quiet)
+        check(st6["by"] == "project" and st6["can_switch"] is can and ("`share`" in st6["why"]) is (not can)
+              and ("WARNING" in "\n".join(router.routing_lines(st6))) is (not can),
+              f"a project's own copy at {ver}: the switch {'works' if can else 'is refused with the way to update it'}", st6)
+
+    # 7. the plugin names its band module, the file is there, and the band asks nothing but `routing`
+    hj = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    band = (ROOT / "hooks" / "band.tsx").read_text(encoding="utf-8")
+    check(hj.get("modules") == ["./band.tsx"] and set(hj["hooks"]) == {"PreToolUse", "SessionStart"}
+          and "'routing'" in band and "scripts/router.py" in band and "route_agent" not in band
+          and CFG["band"]["show"] == "always",
+          "hooks.json names the band module beside the two command hooks, and the band only asks `routing`")
 
     with contextlib.redirect_stdout(io.StringIO()) as buf:
         code = router.main(["status"])

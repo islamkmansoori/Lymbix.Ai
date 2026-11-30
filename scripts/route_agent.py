@@ -5,7 +5,8 @@ Reads the hook's JSON on standard input, scores the subagent's prompt (and the r
 router.py, and answers with `updatedInput` carrying `model` and `effort`. It never blocks Claude: on any error,
 or when the call is skipped, it prints nothing and exits 0, and Claude Code goes on as if there were no hook.
 
-Skipped: hook disabled in the config, a subagent type in `hook.skip_agent_types`, or (with `respect_explicit`)
+Skipped: hook disabled in the config (also by the user's own switch, `router.py routing off`, which writes
+`hook.enabled` to .claude/model-router.local.json), a subagent type in `hook.skip_agent_types`, or (with `respect_explicit`)
 a call that already names its model or effort. Every decision is appended to `hook.runs_log` (JSON lines), which
 `router.py audit` reads back; when that file is first created inside a git repository, its name is added to
 `.git/info/exclude` so that it is never committed by accident (`keep_run_data_out_of_git`).
