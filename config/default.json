@@ -1,5 +1,5 @@
 {
-  "_about": "Rules for model-effort-router. Nothing has to be copied: write only what you change into .claude/model-router.json (`router.py init` writes a full copy if you prefer to edit one). A key you set replaces the default one; inside a section (hook, budget, risk, critical, ...) only the fields you name change. Patterns are Python regular expressions, matched case-insensitively; a sentence that denies a pattern (see negation) does not count. paths are glob patterns over repository paths (src/billing/*). The hook section controls automatic routing of subagents.",
+  "_about": "Rules for Lymbix (model-effort-router). Nothing has to be copied: write only what you change into .claude/model-router.json (`router.py init` writes a full copy if you prefer to edit one). A key you set replaces the default one; inside a section (hook, budget, risk, critical, ...) only the fields you name change. Patterns are Python regular expressions, matched case-insensitively; a sentence that denies a pattern (see negation) does not count. paths are glob patterns over repository paths (src/billing/*). The hook section controls automatic routing of subagents.",
   "ladder": [
     [
       "sonnet",
@@ -184,13 +184,14 @@
     "skip_agent_types": [
       "Explore",
       "claude-code-guide",
-      "statusline-setup"
+      "statusline-setup",
+      "web-fetch"
     ],
     "respect_explicit": true,
     "permission_decision": null,
     "runs_log": ".claude/model-router-runs.jsonl",
     "assess": false,
-    "_about": "assess: false, true (always) or \"auto\" (only when the task does not state its size). Each assessor call is one cheap model call before the subagent starts."
+    "_about": "skip_agent_types: subagent types the router leaves alone. claude-code-guide and web-fetch were seen to run on a small model of their own when nothing chooses for them (Claude Code 2.1.332, November 2026), so choosing for them would cost more. assess: false, true (always) or \"auto\" (only when the task does not state its size). Each assessor call is one cheap model call before the subagent starts."
   },
   "assess": {
     "model": "haiku",
@@ -203,11 +204,16 @@
     "critical_meaning": "the part of the system where a mistake costs most (for example payments, authentication or the data model)"
   },
   "prices": {
-    "_about": "US dollars per million tokens: [input, output, cache read]. Cache writes are priced at 1.25x input (5-minute) and 2x input (1-hour). Anthropic API list prices, November 2026; update them here. A model id matches the longest key it starts with.",
+    "_about": "US dollars per million tokens: [input, output, cache read]. Cache writes are priced at 1.25x input (5-minute) and 2x input (1-hour). Anthropic API list prices, November 2026; update them here. A model id matches the longest key it starts with. A model priced by prompt length has a second row in prices_long.",
     "claude-fable-5-2": [
       8.0,
       40.0,
       0.2
+    ],
+    "claude-fable-5-1": [
+      10.0,
+      50.0,
+      0.25
     ],
     "claude-opus-5-5": [
       4.0,
@@ -239,6 +245,17 @@
       5.0,
       0.1
     ]
+  },
+  "prices_long": {
+    "_about": "A model priced by prompt length: above `over` prompt tokens (input + cache read + cache write) a reply pays `price`. The key is the model's key in prices.",
+    "claude-haiku-5-5": {
+      "over": 100000,
+      "price": [
+        0.5,
+        2.5,
+        0.05
+      ]
+    }
   },
   "savings_baseline": "claude-opus-5-5",
   "readiness": {
@@ -319,8 +336,56 @@
   "state": ".claude/model-router-state.json",
   "keep_run_data_out_of_git": true,
   "band": {
-    "show": "always",
-    "_about": "The row above the prompt box in Claude Code (the plugin draws it; see README, The switch). show: \"always\", \"when_off\" (only while routing is off here) or \"never\"."
+    "show": "line",
+    "name": "Lymbix",
+    "ticker": true,
+    "pulse": true,
+    "_about": "The row above the prompt box in Claude Code (the plugin draws it; see README, The switch). show: \"line\" (one small status line; /routing opens the row with its switch, explanation and live board, and Close shuts it again), \"always\" (the row is always there), \"when_off\" (the row only while routing is off here) or \"never\". name: the word in front of the On/Off picker, and the name every sentence of the row uses. ticker: false takes the estimated figure out of the row (the live board keeps it). pulse: false stops all motion of the status line (a breathing dot while routing is on, a turning circle while agents work)."
+  },
+  "live": {
+    "_about": "The live board (`router.py live`, and under the row in Claude Code). count_types: helper types known to run on the chat's model when nothing routes them; only these get an estimate. cache: offsets and running totals, safe to delete. tick_seconds: how often an open board asks again while a helper is starting or working. reading_ms: the same while a long chat is still being read for the first time. after_start_ms: how long after a helper call begins the row asks once. pulse_ms: how long each step of the turning circle (agents working) lasts, in milliseconds. idle_pulse_ms: the same for the breathing dot (routing on, no agent working). max_rows: task rows shown before \"+N earlier\". series_points and spark_points: totals kept, and how many of them the small chart draws. starting_seconds: how long a routed start may have no record before it reads \"no record\". max_seconds_per_call and chunk_bytes: one call reads a chat's records in pieces of this size for at most this long, then answers \"complete\": false and goes on in the next call. reply_ids: reply ids remembered per file, so a reply written twice counts once. sessions_kept: chats kept in the cache. settle_seconds: how long a finished helper's record has to be still before it is never read again (Claude Code marks a helper finished a moment before its last replies are written). quiet_seconds: a working helper silent for this long reads stopped, and the board stops asking for it. title_chars: the longest task title drawn. columns: the board's columns in order; width in characters; a column with min_columns is left out of a window narrower than that many columns.",
+    "cache": ".claude/model-router-live.json",
+    "count_types": [
+      "general-purpose"
+    ],
+    "tick_seconds": 3,
+    "reading_ms": 250,
+    "after_start_ms": 1500,
+    "pulse_ms": 300,
+    "idle_pulse_ms": 700,
+    "max_rows": 4,
+    "series_points": 60,
+    "spark_points": 16,
+    "starting_seconds": 120,
+    "max_seconds_per_call": 1.5,
+    "chunk_bytes": 8388608,
+    "reply_ids": 5000,
+    "sessions_kept": 12,
+    "settle_seconds": 30,
+    "quiet_seconds": 1800,
+    "title_chars": 26,
+    "columns": [
+      {
+        "key": "title",
+        "width": 28
+      },
+      {
+        "key": "model",
+        "width": 20,
+        "min_columns": 67
+      },
+      {
+        "key": "tokens",
+        "width": 10,
+        "align": "end",
+        "min_columns": 79
+      },
+      {
+        "key": "saved",
+        "width": 13,
+        "align": "end"
+      }
+    ]
   },
   "tools": {
     "_about": "Facts about the AI tools that `router.py link` writes into, checked on 2026-11-28 against each vendor's own documentation (sources: docs/research/other-tools.md). Paths and model names change often: check them again before you rely on them. Nothing here was benchmarked. home: the folders tried in order; the first that exists is the tool's home ($NAME is an environment variable, skipped when it is empty; ~ is your home folder). level: automatic (a hook sets the model and effort; nobody has to remember anything), guided (the tool's agent is told to ask the router and uses the answer), on request (only a skill is there; it is used when the task calls for it). ladder: [model, effort] for each rung, cheapest first, matched to the router's own ladder by position (first to first, last to last); null leaves that part as the session has it; \"main\" is the router's own ladder. worker: the parts of the command that starts a separate worker; a part whose value is null is left out. hook: what the hook reads and writes in that tool's call; experimental means it was built from the documentation and never run in that tool, so `link` writes it only with --experimental. To change one field, write only that field, for example {\"tools\": {\"antigravity\": {\"ladder\": [...]}}} in model-router.json in this machine's folder (~/.model-effort-router).",
@@ -433,7 +498,7 @@
       "rules": {
         "file": "{home}/rules/model-effort-router.md",
         "template": "guided-rules.md",
-        "front": "---\ntrigger: always_on\ndescription: \"Choose the model and effort before starting a worker or a sub-agent (model-effort-router).\"\n---\n\n"
+        "front": "---\ntrigger: always_on\ndescription: \"Choose the model and effort before starting a worker or a sub-agent (Lymbix).\"\n---\n\n"
       },
       "skill": "{home}/skills/model-effort-router",
       "ladder": [

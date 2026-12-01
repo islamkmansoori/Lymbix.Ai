@@ -1,33 +1,55 @@
-# model-effort-router
+# Lymbix
 
-**Pick the right Claude model and effort for every task and subagent, automatically, and check the rules on real tasks.**
+**Stop picking a model by hand for every Claude Code subagent. Routine subagent work starts on Sonnet instead of your top model, and work you mark critical or risky starts on Opus.**
+
+Lymbix was called model-effort-router until 30 November 2026. The old repository address forwards here.
+
+- **If you installed it before the rename, there is nothing to do.** The catalog carries a rename map, and Claude Code follows it the next time it refreshes the marketplace: your install becomes `lymbix-ai@model-effort-router` (the new plugin, under the name its marketplace was added with) and updates as before. To move at once, run `claude plugin marketplace update model-effort-router` and start a new session. Seen in Claude Code 2.1.332 with a local folder as the marketplace, not yet with the one on GitHub. `status` says when an install has not moved yet, and when two installs are on at once (every subagent would then be routed twice).
+- **The old name lives on where projects and machines already hold it, and none of that changed:** the folders `.claude/model-effort-router/` and `~/.model-effort-router/`, the rule files, skill and marked blocks that `link` writes, and the line `score --write` puts under a task's title (`**Model and effort (model-effort-router):**`; leave it as it is, the router finds its own line by it).
 
 A [Claude Code](https://code.claude.com) plugin. Before a subagent or worker starts, it reads the task (a story, a GitHub issue or a plain prompt), the labels people put on it and the repository it touches, and chooses **Sonnet or Opus** and an **effort level** (medium, high, xhigh). A public [SWE-bench Verified](https://www.swebench.com/) benchmark in this repository shows what that choice costs and solves compared with simpler rules.
 
 In other words: an explainable **LLM router** (model routing) for Claude Code subagents and agent teams, to cut **token cost** without losing solved tasks, and a measured answer to **Sonnet vs Opus** and **which effort level** to use.
 
-[![test](https://github.com/islamkmansoori/model-effort-router/actions/workflows/test.yml/badge.svg)](https://github.com/islamkmansoori/model-effort-router/actions/workflows/test.yml)
+[![test](https://github.com/islamkmansoori/Lymbix.Ai/actions/workflows/test.yml/badge.svg)](https://github.com/islamkmansoori/Lymbix.Ai/actions/workflows/test.yml)
 ![python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
 - **Automatic.** A hook sets `model` and `effort` on every subagent Claude starts (checked live: the subagent ran on the model the hook chose).
 - **Explainable.** Every choice comes with its reasons: `opus, effort high. Score 3: size M (+2); open question (+1); risk money (line): at least opus, high`.
-- **Words never raise your bill.** A risk or a critical part that is only guessed from wording is named, not acted on; explicit lines, labels and the paths you configure decide.
+- **A guess never raises your bill.** A risk or a critical part that is only guessed from wording is named, not acted on; explicit lines, labels and the paths you configure decide.
 - **Knows why a worker failed.** It reads the failing output and tells a wrong change from a broken environment or an unclear task. Only the first earns a stronger model; the same failure on two models stops the climb; after two retries it says to ask a person.
 - **Checks the task before spending.** Vague acceptance criteria and open questions are flagged first: an unclear task fails on every model.
-- **Spend control.** Daily, weekly and monthly budgets with alerts, an optional cap in the hook, and an audit of what the hook actually chose.
+- **Spend in view.** Optional daily, weekly and monthly budgets that `budget` reports against, an optional throttle that starts ordinary subagents on the cheapest rung once a budget is nearly used, and an audit of what the hook actually chose. Nothing is stopped.
 - **Measured.** An outcome log suggests better rules from your own results; the benchmark publishes every run.
 - **Every project, and your other AI tools.** `link` routes subagents in every project on your machine, and puts guided rules and a skill into Codex and Antigravity. Outside Claude Code it is advice, not automatic.
 - **Private.** Nothing about your code or your usage is sent anywhere. `report` prints a short anonymous summary of what was saved, which you may post if you choose.
 - **No dependencies.** Standard-library Python 3.9+, one config file, MIT.
+
+## What you get, as a worked example
+
+Claude Code starts agents (subagents) for parts of a job, and by default each one runs on the chat's own model. On Claude Pro ($20 a month) that model is Opus 5.5 by default. Sonnet 5.5 costs exactly half of Opus 5.5 at list prices, for every kind of token. Lymbix starts routine agents on Sonnet.
+
+| Agents' share of the work | Usage for the same work | Complex prompts in a 5-hour window | The same work, paid per token |
+|---|---|---|---|
+| none | 100 | 20 | $100 |
+| 20% | about 90 | about 22 | about $90 |
+| 40% | about 80 | about 25 | about $80 |
+
+- **It is arithmetic, not a measurement:** the agents' share times the price difference. "20" stands for whatever fits in your window today.
+- **Where 40% comes from:** in the author's own project (132 chats over three weeks), agents started by the Agent tool were 40% of all usage at list prices. In that same project, starting every agent that had run on Opus or Fable on Sonnet would have cut usage by 15.6% at most (20 prompts become about 24), because many agents already ran on Sonnet.
+- **On a plan nobody pays less:** the same fee goes further. Anthropic does not publish how a plan counts each model; the example assumes it follows the list prices.
+- **It assumes Sonnet does a routine agent's work with the same tokens.** Work you mark critical or risky stays on Opus and costs what it cost before.
+- **Nothing to gain** in a chat that already runs on Sonnet or Haiku, or in work done without agents.
+- The prices and the Pro default were read on Anthropic's pages on 30 November 2026. The live board (below) shows the estimate for your own chats.
 
 ## Install
 
 One line in a terminal:
 
 ```
-claude plugin install model-effort-router --marketplace islamkmansoori/model-effort-router
+claude plugin install lymbix-ai --marketplace islamkmansoori/Lymbix.Ai
 ```
 
 That is the whole setup. There is nothing to configure and nothing to run:
@@ -38,10 +60,10 @@ That is the whole setup. There is nothing to configure and nothing to run:
 
 Needs Claude Code and Python 3.9 or later (`python3`, `python`, or the `py` launcher on Windows). No packages are installed. If no Python is found, the router says so in one line when a session starts, instead of quietly doing nothing.
 
-**Check that it works.** Ask Claude "is the model router working?", or type `/model-effort-router:route-task is the router working?`. The answer is one screen:
+**Check that it works.** Ask Claude "is the model router working?", or type `/lymbix-ai:route-task is the router working?`. The answer is one screen:
 
 ```
-model-effort-router 0.11.0
+Lymbix 0.12.0
 - Rules: built in. Nothing to set up; `init` writes a copy to edit if you want other rules.
 - Hook: on. Subagents get one of: sonnet/medium, sonnet/high, opus/high, opus/xhigh.
 - Left alone: Explore, claude-code-guide, statusline-setup, calls that name their own model or effort.
@@ -50,7 +72,7 @@ model-effort-router 0.11.0
 - Team: only your own install routes here. `share` puts a copy into the project, so that everyone who opens it is routed with nothing to install.
 - Every project: routed. The plugin is on for the whole machine.
 - Other tools: none linked. `link` shows what it can do for Codex, Antigravity and others.
-- Updates: by hand (`claude plugin update model-effort-router@model-effort-router`). To make them automatic, ask Claude to switch on automatic updates for the router, or use `/plugin`, Marketplaces.
+- Updates: by hand (`claude plugin update lymbix-ai@lymbix-ai`). To make them automatic, ask Claude to switch on automatic updates for the router, or use `/plugin`, Marketplaces.
 - Python: 3.12.4.
 ```
 
@@ -60,7 +82,7 @@ Ask Claude "share the model router with everyone on this project" (it runs `rout
 
 ```
 git add .claude/model-effort-router .claude/settings.json
-git commit -m "Route subagents with model-effort-router"
+git commit -m "Route subagents with Lymbix"
 ```
 
 `share` puts a copy of the router into the project (`.claude/model-effort-router/`, about 90 KB) and two hooks into `.claude/settings.json`. From then on everyone who starts Claude Code in that folder is routed: no plugin, no marketplace, no command. Claude Code asks each person once whether they trust the project, as it does for any project with hooks.
@@ -118,37 +140,91 @@ Plainly:
 
 **To take it out:** `link --remove`. It works from `link.json` only: it deletes the files `link` made, takes its blocks and hooks out of your files, deletes its skill folders, then the machine's copy. A file you changed after linking, and any folder that holds something `link` did not write, stay. It keeps `model-router.json` and `backups/` and says so.
 
-### See that it is on, and switch it off
+### See that it is on, what it does, and switch it off
 
-In Claude Code a row sits above the prompt box:
+In Claude Code it takes one small line above the prompt box:
 
 ```
-Automatic routing: on · last subagent: sonnet/medium   [ Turn off ]
+lymbix-ai plugin  ● Auto model: On · est. +$0.31 ▲ · /routing
 ```
 
-One press switches routing off in this folder, and the row then reads `Automatic routing: off in this folder [ Turn on ]`. From the keyboard: `/routing`, `/routing off`, `/routing on`. From a shell: `python3 scripts/router.py routing off`.
+The line reads like this:
+
+| What you see | What it means |
+|---|---|
+| `● Auto model: On · agents only · /routing` | Routing is on. No figure yet. |
+| `● Auto model: On · models picked for 9 agents · /routing` | Models were picked for 9 agents, and none has an estimate yet (`model picked for 1 agent` for one). |
+| `● Auto model: On · est. +$0.42 ▲ · /routing` | The estimate so far, and which way it last moved. |
+| `● Auto model: On · 2 agents working · est. +$0.42 ▲ · /routing` | Two agents are working now (`1 agent working` for one). |
+| `○ Auto model: Off · /routing` | Routing is off in this folder. |
+
+**The dot moves.** It is a heartbeat: it shows that Lymbix is live. A breathing dot (`●` `◉` `○` `◉`, a step every 0.7 seconds) means routing is on and ready. A turning circle (`◐` `◓` `◑` `◒`, a step every 0.3 seconds) means agents are working. A still `○` means routing is off.
+
+The turning circle turns only while the router keeps confirming that an agent is working. While agents work, the line asks the router again every 3 seconds, and a circle with no new answer for three times that long (9 seconds) stops by itself and shows the plain line. It stops too when the work ends (the breathing dot comes back), when the row is opened, and when the board cannot be updated. The breathing dot has no limit and never makes the router run: nothing has to be confirmed for it. `{"band": {"pulse": false}}` stops all motion (the line then shows a still `●`). `live.pulse_ms` (300) is the step of the turning circle, and `live.idle_pulse_ms` (700) is the step of the breathing dot.
+
+Type `/routing` and the line opens into a row with the switch, the explanation and the live board:
+
+```
+From the lymbix-ai plugin
+Lymbix: [ On (agents only) ▾ ]   est. +$0.31 ▲   [ What is this? ]   [ Live ]   GitHub   [ Close ]
+```
+
+`Close`, or `/routing close`, shuts it back to the one line. The line is a status line, the only one-line form Claude Code gives a plugin: it cannot be clicked, which is why a typed word opens the row. A row with controls always sits in a box under Claude Code's own line `From the lymbix-ai plugin`, so it is two lines at least. `{"band": {"show": "always"}}` in a rules file keeps the row open all the time.
+
+- **The picker** has two choices, `On (agents only)` and `Off`. `Off` switches routing off in this folder, and `On` switches it back. The first line is Claude Code's own. The word in front of the picker is `band.name` in the rules.
+- **`What is this?`** opens three lines under the row, and `Hide` closes them:
+
+  ```
+  Lymbix picks the model for agents only: the side tasks Claude starts (subagents).
+  Your main chat is not changed. Its model is the one you pick (model picker or /model).
+  Savings shown are estimates at API list prices. They are not your bill.
+  ```
+
+- **`Live`** opens the board of this chat's agents under the row, and `Hide live` closes it:
+
+  ```
+  Live · this chat · main chat on Opus 5.5 (your pick)   ▁▆█
+  ● Write the tests            Sonnet 5.5 · medium     132,000   est. +$0.10
+  ✓ Find the login code        Sonnet 5.5 · medium     376,000   est. +$0.21
+  Total · 2 agents, 1 working 2 with an estimate      508,000   est. +$0.31 ▲
+  est. = the same tokens on your main chat's model, at list prices. Not your bill.
+  ```
+
+  `●` is working, `✓` is done. The total goes up, in green, while an agent runs on a cheaper model than the reply that started it, and down, in red, while one runs on a dearer model.
+- **From the keyboard:** `/routing`, `/routing off`, `/routing on`, `/routing help`, `/routing live`, `/routing close`. **From a shell:** `python3 scripts/router.py routing off`, `routing --explain`, `live`.
+
+**What an estimate is.** The agent's own tokens, priced on the model of the reply that started it, minus what they cost on the model that ran, at the list prices in `prices`. It is not a bill and not plan allowance, and it is never "tokens saved": the model changes the price of tokens, not their number.
+
+- An agent gets an estimate only when it has a reply on record, both models have a price, the reply that started it was found, and its type is in `live.count_types` (by default `general-purpose`, the type known to run on the chat's model when nothing routes it). Anything else reads `no estimate` and stays out of the total.
+- No estimate either where the router's choice is not what decided the model: when agents have a default model of their own on the machine (`CLAUDE_CODE_SUBAGENT_MODEL`), or a setting makes them ignore the model they are given (`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`). The chat's model would be the wrong thing to compare with. `report` leaves such agents out of the router's own part as well.
+- It leaves out: what a different model would really have used (more or fewer tokens and steps), rework after a weaker answer, web-search fees, fast mode, and the reply in progress.
+- On a chat that runs on Sonnet or Haiku the total can only be zero or red, because the cheapest choice is Sonnet at medium effort.
+- Agents started by a workflow are not shown: the hook never sees them.
+
+**The rest**
 
 - **What off means.** The hook leaves every subagent alone, so each runs on the session's own model and effort, as it would without the router. Scoring from the command line still works.
 - **Whose switch it is.** Yours alone, in this folder: one field in `.claude/model-router.local.json`, which git is told to ignore on your machine. The project's shared `.claude/model-router.json` is never changed, so one person's switch does not reach a team. Switching back on removes the field, and the file with it when nothing else is in it.
-- **Hiding the row.** `{"band": {"show": "when_off"}}` in a rules file shows it only while routing is off here; `"never"` hides it.
-- **What the row is.** One file, `hooks/band.tsx`. It draws and it asks; every answer comes from `router.py routing`, so the row, the command line and the hook cannot disagree. Claude Code draws such a row in the terminal, the VS Code extension, the desktop app and the mobile app.
-- **Which Claude Code.** One that loads a plugin's hooks module (checked on 2.1.332). An older one ignores the file and routes as before (checked on 2.1.100); there, use `routing off` from a shell.
+- **Rules for the row.** `band.show` is `line` by default (one status line, the row on `/routing`); `always` keeps the row open, `when_off` shows the row only while routing is off here, and `never` hides it. `{"band": {"ticker": false}}` hides the figure, and `{"band": {"pulse": false}}` stops all motion of the status line. The `live` section holds the board's numbers: rows shown, how often it asks again while an agent works (`tick_seconds`), the step of the turning circle (`pulse_ms`, 300) and of the breathing dot (`idle_pulse_ms`, 700), which agent types get an estimate.
+- **What it costs.** The board asks only when something happens (a session starts, an agent starts or returns, a turn ends), and every 3 seconds while an agent is working and the board is open or agents are working and the line is turning. One ask is one local Python start. No model is called and nothing is sent.
+- **What the row is.** Five files in `hooks/` (`band.tsx` is the entry). They draw and they ask; every word and every figure comes from `router.py routing` and `router.py live`, so the row, the command line and the hook cannot disagree. Claude Code draws such a row in the terminal, the VS Code extension, the desktop app and the mobile app.
+- **Which Claude Code.** One that loads a plugin's hooks module (checked on 2.1.332). An older one ignores the files and routes as before (checked on 2.1.100); there, use `routing` and `live` from a shell.
 - **Which copy.** The row comes with the plugin. A project's own copy (`share`) and the machine's copy (`link`) route without it. The switch works for them from 0.11.0 on, and the row says so when the copy that routes is older.
 
 ### Updates
 
-For your own install, automatic updates are one setting. Ask Claude "switch on automatic updates for the model router", or open `/plugin`, Marketplaces, and switch on auto-update for `model-effort-router`. Either way this line is added next to the marketplace in your Claude Code settings, and Claude Code then refreshes the plugin in the background:
+For your own install, automatic updates are one setting. Ask Claude "switch on automatic updates for the model router", or open `/plugin`, Marketplaces, and switch on auto-update for `lymbix-ai`. Either way this line is added next to the marketplace in your Claude Code settings, and Claude Code then refreshes the plugin in the background:
 
 ```json
 "extraKnownMarketplaces": {
-  "model-effort-router": {
-    "source": {"source": "github", "repo": "islamkmansoori/model-effort-router"},
+  "lymbix-ai": {
+    "source": {"source": "github", "repo": "islamkmansoori/Lymbix.Ai"},
     "autoUpdate": true
   }
 }
 ```
 
-The plugin does not switch this on by itself. Claude Code keeps automatic updates off for plugins that do not come from Anthropic, so that new code never arrives on a machine unasked, and that choice is yours. By hand: `claude plugin update model-effort-router@model-effort-router`.
+The plugin does not switch this on by itself. Claude Code keeps automatic updates off for plugins that do not come from Anthropic, so that new code never arrives on a machine unasked, and that choice is yours. By hand: `claude plugin update lymbix-ai@lymbix-ai`.
 
 <details>
 <summary><b>Installing from inside Claude Code, switching off, using it without the plugin</b></summary>
@@ -156,17 +232,17 @@ The plugin does not switch this on by itself. Claude Code keeps automatic update
 **From inside Claude Code** (two steps; the second opens a panel where you confirm):
 
 ```
-/plugin marketplace add islamkmansoori/model-effort-router
-/plugin install model-effort-router@model-effort-router
+/plugin marketplace add islamkmansoori/Lymbix.Ai
+/plugin install lymbix-ai@lymbix-ai
 ```
 
-**Switch off.** `claude plugin disable model-effort-router@model-effort-router` (or `uninstall`). For one project only, put `{"hook": {"enabled": false}}` in `.claude/model-router.json`. For one subagent, name its model or effort yourself: the hook leaves explicit choices alone.
+**Switch off.** `claude plugin disable lymbix-ai@lymbix-ai` (or `uninstall`). For one project only, put `{"hook": {"enabled": false}}` in `.claude/model-router.json`. For one subagent, name its model or effort yourself: the hook leaves explicit choices alone.
 
 **Without the plugin** (any other tool, a script, CI): copy `scripts/router.py` and `config/default.json` (as `scripts/` and `config/`) into a project and run `python3 scripts/router.py --help`. The scoring, the failure causes and the reports work on their own; only the automatic routing of subagents needs Claude Code.
 
 </details>
 
-To route a task by hand, ask Claude to "route this task" or type `/model-effort-router:route-task <file | owner/repo#123 | "prompt">`.
+To route a task by hand, ask Claude to "route this task" or type `/lymbix-ai:route-task <file | owner/repo#123 | "prompt">`.
 
 ## What the benchmark found
 
@@ -187,7 +263,7 @@ On a private 18-day multi-agent build (43 sessions, 19,226 model replies), mixin
 
 ## What people report saving
 
-**[The running total](https://github.com/islamkmansoori/model-effort-router/blob/community-data/SAVINGS.md)** is added up from reports people chose to post. The router sends nothing by itself, so that is the only way anyone can know what it saves: each person says so, if they want to.
+**[The running total](https://github.com/islamkmansoori/Lymbix.Ai/blob/community-data/SAVINGS.md)** is added up from reports people chose to post. The router sends nothing by itself, so that is the only way anyone can know what it saves: each person says so, if they want to.
 
 ```
 python3 scripts/router.py report        # or ask Claude: "share what the router saved"
@@ -287,6 +363,8 @@ python3 scripts/router.py cause out.txt                        # whose failure: 
 python3 scripts/router.py status                               # one screen: is it on, has it routed anything, does anything override it
 python3 scripts/router.py routing                              # is automatic routing on in this folder?
 python3 scripts/router.py routing off                          # switch it off here, for you alone (routing on: back on)
+python3 scripts/router.py routing --explain                    # what the router does, in three lines
+python3 scripts/router.py live                                 # this chat's agents: model, tokens, estimated saving
 python3 scripts/router.py share                                # put a copy into this project: the whole team is routed, nothing to install
 python3 scripts/router.py link                                 # every project, and your other AI tools: the plan, writes nothing
 python3 scripts/router.py link --apply                         # do it (--tools claude,codex for some; --experimental for the untried Codex hook)
@@ -343,7 +421,10 @@ Set `"budget": {"daily": 20, "throttle": true}` in `.claude/model-router.json`. 
 Ask Claude "is the model router working?" (it runs `router.py status`). `router.py audit` gives the detail from the hook's log: how many subagent starts it routed, how many kept a model the caller set, how many were skipped, and whether a machine setting overrode the choice.
 
 **How do I switch the router off for a while?**
-Press `Turn off` in the row above the prompt box, type `/routing off`, or run `router.py routing off`. That switches it off in this folder, for you alone: subagents then run on the session's own model and effort. `Turn on`, `/routing on` or `routing on` brings it back. Nothing shared is changed, and nothing is uninstalled.
+Pick `Off` in the row above the prompt box, type `/routing off`, or run `router.py routing off`. That switches it off in this folder, for you alone: subagents then run on the session's own model and effort. Picking `On`, `/routing on` or `routing on` brings it back. Nothing shared is changed, and nothing is uninstalled.
+
+**Can it be an option in Claude Code's own model picker?**
+No. Claude Code gives a plugin no way to add an option there (checked in 2.1.332). That picker also sets the model of the main conversation, which the router does not choose: it routes subagents. So the row has a picker of its own, right above it.
 
 **How does my whole team get it without everyone installing a plugin?**
 Run `router.py share` once in the project (or ask Claude to share the router) and commit `.claude/model-effort-router/` and `.claude/settings.json`. Everyone who starts Claude Code in that project is then routed by the project's own copy. Nobody installs or updates anything; the copy changes only when someone commits a newer one.
@@ -372,7 +453,7 @@ A wider comparison with related projects is in [docs/research/related-repositori
 No. The router and the hook run locally. The only network calls are `--issue` (GitHub's API) and `--assess` (one Claude call, through your own Claude Code), and both happen only when you ask for them.
 
 **Does it send my usage or my savings anywhere?**
-No. There is no telemetry. `report` prints a short summary and a link, and it reaches GitHub only if you open the link and publish the post yourself. [The running total](https://github.com/islamkmansoori/model-effort-router/blob/community-data/SAVINGS.md) is built from those posts.
+No. There is no telemetry. `report` prints a short summary and a link, and it reaches GitHub only if you open the link and publish the post yourself. [The running total](https://github.com/islamkmansoori/Lymbix.Ai/blob/community-data/SAVINGS.md) is built from those posts.
 
 **Can it use Haiku?**
 Yes: add `["haiku", "low"]` to the bottom of the ladder. The assessor uses Haiku by default.
@@ -386,7 +467,9 @@ Yes: add `["haiku", "low"]` to the bottom of the ladder. The assessor uses Haiku
 - The guided level (Codex, Antigravity, the shared skill) is advice: the tool's agent may not follow it, and the saving is not measured.
 - In Claude Code's auto mode, a call the hook changes is refused once and sent again: one extra round trip for each routed subagent (seen on 28 Nov 2026).
 - The row above the prompt box uses the part of Claude Code's plugin interface that Claude Code calls early access: it may change between releases, and the row may then be missing until an update. Routing does not depend on it.
-- How the row was checked (macOS, Claude Code 2.1.332, 30 Nov 2026): its six tests draw it and press its button through Claude Code's own plugin test kit on the terminal, desktop, VS Code and mobile surfaces, and `/routing off` and `/routing on` switched a real session. Nobody had looked at the row on a screen when this was written.
+- How the row and the board were checked (macOS, Claude Code 2.1.332, 30 Nov 2026): 45 tests draw them, press and pick through Claude Code's own plugin test kit on the terminal, desktop, VS Code and mobile surfaces. In a real session without a window, `/routing`, `/routing help` and `/routing live` answered, and `live` read from outside showed a real agent as working with its tokens growing, then as done with its estimate. On a screen, only the first form of the row (a sentence and a button, 0.11.0) was seen, in the Claude Code extension; the row and the board of 0.12.0 had not been looked at on any screen when this was written, so their look (the buttons beside the picker, the board's columns in a proportional font, the colors) is unchecked.
+- In the VS Code extension the picker can keep showing a pick the router refused (for example when the switch file cannot be written). The toast and `/routing` say what is true.
+- The board's figures are estimates at API list prices and say so (`est.`). What a subscription plan counts for each model is not published; the figures are a yardstick, not a statement about your allowance.
 - While routing is off, the rules file `link` wrote still tells Claude that a hook chooses the model. Claude then names no model, and each subagent runs on the session's own.
 
 ## Earlier routing tools

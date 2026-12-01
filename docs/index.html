@@ -3,27 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>model-effort-router: the right Claude model and effort for every task</title>
+<title>Lymbix: the right Claude model and effort for every task</title>
 <meta name="description" content="Claude Code plugin that chooses the Claude model (Sonnet or Opus) and reasoning effort for each task and subagent automatically, from the task, its labels and the repository, with a public SWE-bench Verified benchmark. MIT, no dependencies.">
 <meta name="keywords" content="Claude Code, Claude Code plugin, subagent model, reasoning effort, Sonnet vs Opus, LLM routing, model selection, cost optimization, SWE-bench">
-<link rel="canonical" href="https://islamkmansoori.github.io/model-effort-router/">
-<meta property="og:title" content="model-effort-router">
+<link rel="canonical" href="https://islamkmansoori.github.io/Lymbix.Ai/">
+<meta property="og:title" content="Lymbix">
 <meta property="og:description" content="The right Claude model and effort for every task and subagent, automatically, with a public benchmark.">
-<meta property="og:image" content="https://raw.githubusercontent.com/islamkmansoori/model-effort-router/main/assets/social-preview.png">
-<meta property="og:url" content="https://islamkmansoori.github.io/model-effort-router/">
+<meta property="og:image" content="https://raw.githubusercontent.com/islamkmansoori/Lymbix.Ai/main/assets/social-preview.png">
+<meta property="og:url" content="https://islamkmansoori.github.io/Lymbix.Ai/">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="https://raw.githubusercontent.com/islamkmansoori/model-effort-router/main/assets/icon.png">
+<link rel="icon" href="https://raw.githubusercontent.com/islamkmansoori/Lymbix.Ai/main/assets/icon.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
-  "name": "model-effort-router",
+  "name": "Lymbix",
+  "alternateName": "model-effort-router",
   "description": "Claude Code plugin that chooses the Claude model and reasoning effort for each task and subagent automatically, with a public SWE-bench Verified benchmark.",
-  "codeRepository": "https://github.com/islamkmansoori/model-effort-router",
+  "codeRepository": "https://github.com/islamkmansoori/Lymbix.Ai",
   "programmingLanguage": "Python",
   "runtimePlatform": "Claude Code",
   "license": "https://opensource.org/licenses/MIT",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "author": {"@type": "Person", "name": "Islam Mansoori"},
   "keywords": "Claude Code, plugin, subagents, model selection, reasoning effort, LLM routing, cost, SWE-bench"
 }
@@ -34,9 +35,9 @@
   "@type": "FAQPage",
   "mainEntity": [
     {"@type": "Question", "name": "Which Claude model should a Claude Code subagent use?",
-     "acceptedAnswer": {"@type": "Answer", "text": "On a benchmark of 21 real bug fixes (SWE-bench Verified), starting on Sonnet at medium effort and switching to Opus at high effort on failure solved 20 of 21 tasks for 13% less than always using Opus. model-effort-router does this by default and starts tasks marked critical or risky (money, security, data) on Opus directly."}},
+     "acceptedAnswer": {"@type": "Answer", "text": "On a benchmark of 21 real bug fixes (SWE-bench Verified), starting on Sonnet at medium effort and switching to Opus at high effort on failure solved 20 of 21 tasks for 13% less than always using Opus. Lymbix does this by default and starts tasks marked critical or risky (money, security, data) on Opus directly."}},
     {"@type": "Question", "name": "How do I set the model and effort of a Claude Code subagent?",
-     "acceptedAnswer": {"@type": "Answer", "text": "Per call with the Agent tool's model and effort parameters, per subagent with model: and effort: in its frontmatter, or per session with claude --model opus --effort high. The model-effort-router hook fills the Agent tool's parameters automatically."}},
+     "acceptedAnswer": {"@type": "Answer", "text": "Per call with the Agent tool's model and effort parameters, per subagent with model: and effort: in its frontmatter, or per session with claude --model opus --effort high. The Lymbix hook fills the Agent tool's parameters automatically."}},
     {"@type": "Question", "name": "Why does my Claude Code subagent ignore the effort I set?",
      "acceptedAnswer": {"@type": "Answer", "text": "The CLAUDE_CODE_EFFORT_LEVEL environment variable overrides every other effort setting, including the Agent tool's effort and a subagent's effort: field. CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 makes subagents ignore the model they are given. router.py check-env names both."}},
     {"@type": "Question", "name": "Is climbing from the cheapest model up the cheapest strategy?",
@@ -60,20 +61,20 @@ th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; whi
 </head>
 <body>
 <main>
-<h1>model-effort-router</h1>
+<h1>Lymbix</h1>
 <p class="lead">Pick the right Claude model and effort for every task and subagent, automatically, and check the rules on real tasks.</p>
-<p><a class="btn" href="https://github.com/islamkmansoori/model-effort-router">GitHub repository</a><a class="btn" href="https://github.com/islamkmansoori/model-effort-router/blob/main/bench/results/REPORT.md">Benchmark report</a></p>
+<p><a class="btn" href="https://github.com/islamkmansoori/Lymbix.Ai">GitHub repository</a><a class="btn" href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/bench/results/REPORT.md">Benchmark report</a></p>
 
 <p>A Claude Code plugin. Before a subagent or worker starts, it reads the task (a story, a GitHub issue or a plain prompt), the labels people put on it and the repository it touches, and chooses <strong>Sonnet or Opus</strong> and an <strong>effort level</strong>. Every choice comes with its reasons. Guessed risk never raises the bill; only explicit lines, labels and configured paths do. A stronger model is tried only when the worker itself failed. Standard-library Python 3.9+, MIT, no dependencies.</p>
 
 <h2>Install</h2>
 <p>One line in a terminal:</p>
-<pre><code>claude plugin install model-effort-router --marketplace islamkmansoori/model-effort-router</code></pre>
-<p>That is the whole setup. Every subagent Claude starts is routed from then on with the built-in rules; there is nothing to configure and nothing to run. To check, ask Claude "is the model router working?". To route a task by hand: <code>/model-effort-router:route-task &lt;file | owner/repo#123 | "prompt"&gt;</code>.</p>
+<pre><code>claude plugin install lymbix-ai --marketplace islamkmansoori/Lymbix.Ai</code></pre>
+<p>That is the whole setup. Every subagent Claude starts is routed from then on with the built-in rules; there is nothing to configure and nothing to run. To check, ask Claude "is the model router working?". To route a task by hand: <code>/lymbix-ai:route-task &lt;file | owner/repo#123 | "prompt"&gt;</code>.</p>
 <p>For a whole team, with nothing to install: ask Claude to "share the model router with everyone on this project" and commit what it writes (<code>.claude/model-effort-router/</code> and <code>.claude/settings.json</code>). Everyone who starts Claude Code in the project is then routed.</p>
 <p>From inside Claude Code instead:</p>
-<pre><code>/plugin marketplace add islamkmansoori/model-effort-router
-/plugin install model-effort-router@model-effort-router</code></pre>
+<pre><code>/plugin marketplace add islamkmansoori/Lymbix.Ai
+/plugin install lymbix-ai@lymbix-ai</code></pre>
 
 <h2>Benchmark results</h2>
 <!-- results:start -->
@@ -83,7 +84,7 @@ th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; whi
 <p><strong>Tuned on one half, tested on the other.</strong></p>
 <p>The 21 tasks are split in a fixed way (every other task by id). 24 starting rules and climbing styles were tried on the tuning half only; the best is scored here on the test half, which it never saw. Chosen: router with the assessor, thresholds [[2, 2], [0, 0]] (points to rung), jump to the next model on failure.</p>
 <table><tr><th>Way of choosing (test half)</th><th>Tasks solved</th><th>Total cost</th><th>Cost per solved task</th></tr><tr><td>Always sonnet medium</td><td>8/10</td><td>$0.68</td><td>$0.08</td></tr><tr><td>Always sonnet high</td><td>8/10</td><td>$0.75</td><td>$0.09</td></tr><tr><td>Always opus high</td><td>10/10</td><td>$1.87</td><td>$0.19</td></tr><tr><td>Always opus xhigh</td><td>10/10</td><td>$2.36</td><td>$0.24</td></tr><tr><td>Start at the bottom, climb on failure</td><td>10/10</td><td>$1.35</td><td>$0.14</td></tr><tr><td>Start at the bottom, jump to the next model on failure</td><td>10/10</td><td>$1.20</td><td>$0.12</td></tr><tr><td>Router (default rules)</td><td>8/10</td><td>$0.68</td><td>$0.08</td></tr><tr><td>Router (default rules), jump on failure</td><td>10/10</td><td>$1.20</td><td>$0.12</td></tr><tr><td>Cheapest rung that worked (hindsight)</td><td>10/10</td><td>$1.07</td><td>$0.11</td></tr><tr><td><strong>Tuned router (chosen on the other half)</strong></td><td>10/10</td><td>$1.23</td><td>$0.12</td></tr></table>
-<p>Per task, with every run&#x27;s cost: <a href="https://github.com/islamkmansoori/model-effort-router/blob/main/bench/results/REPORT.md">bench/results/REPORT.md</a>.</p>
+<p>Per task, with every run&#x27;s cost: <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/bench/results/REPORT.md">bench/results/REPORT.md</a>.</p>
 <!-- results:end -->
 
 <h2>How it decides</h2>
@@ -102,7 +103,7 @@ th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; whi
 <p><code>router.py budget</code> reports spend against daily, weekly and monthly limits from Claude Code's own usage records; the hook can cap ordinary tasks past 80% of the daily limit. <code>router.py audit</code> shows what the hook chose, and <code>router.py savings</code> estimates what the mix of models saved.</p>
 
 <h2>What people report saving</h2>
-<p>The router sends nothing by itself. <code>router.py report</code> prints a short anonymous summary of what was saved (totals only, with the router's own choices kept apart from all model choice) and a link to post it if you choose. The posted reports are added up into <a href="https://github.com/islamkmansoori/model-effort-router/blob/community-data/SAVINGS.md">the running total</a>: each person's own estimate, not verified.</p>
+<p>The router sends nothing by itself. <code>router.py report</code> prints a short anonymous summary of what was saved (totals only, with the router's own choices kept apart from all model choice) and a link to post it if you choose. The posted reports are added up into <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/community-data/SAVINGS.md">the running total</a>: each person's own estimate, not verified.</p>
 
 <h2>Questions</h2>
 <h3>Which Claude model should a Claude Code subagent use?</h3>
@@ -114,7 +115,7 @@ th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; whi
 <h3>Is climbing from the cheapest model up the cheapest strategy?</h3>
 <p>Climbing one rung at a time was not: the failed attempts on Sonnet high cost more than they saved. Jumping from Sonnet medium straight to Opus high was cheapest among approaches that solved everything Opus did.</p>
 
-<p style="margin-top:48px;color:var(--muted)">MIT licence. <a href="https://github.com/islamkmansoori/model-effort-router/blob/main/CITATION.cff">Cite</a> · <a href="https://github.com/islamkmansoori/model-effort-router/blob/main/llms.txt">llms.txt</a> · <a href="https://github.com/islamkmansoori/model-effort-router/blob/main/docs/research/related-repositories.md">Related-projects research</a></p>
+<p style="margin-top:48px;color:var(--muted)">MIT licence. <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/CITATION.cff">Cite</a> · <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/llms.txt">llms.txt</a> · <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/docs/research/related-repositories.md">Related-projects research</a></p>
 </main>
 </body>
 </html>

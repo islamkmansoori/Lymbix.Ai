@@ -57,7 +57,9 @@ A warning means what ran differs from what was chosen: run `check-env` on that m
 
 - `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" routing`: whether automatic routing is on in this folder, and what set it.
 - `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" routing off` (or `routing on`): switches it in this folder, for this user alone. It writes one field to `.claude/model-router.local.json`, which git ignores on this machine; no shared file is changed. Off means subagents run on the session's own model and effort. Show what it printed.
-- The user can do the same without you: the `Turn off` button in the row above the prompt box, or `/routing off`. Say so once.
+- The user can do the same without you: `/routing off`, or the picker in the row (`On (agents only)` or `Off`). By default the row is one small status line above the prompt box; `/routing` opens it and `Close` shuts it. Say so once.
+- "What is this row?" or "what does it do?": `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" routing --explain` prints the three lines the row's `What is this?` button shows (also `/routing help`). Show them as they are.
+- "Show me the live board", "which model did each agent get?", "what has it saved in this chat?": `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" live` prints this chat's agents with the model each ran on, its tokens and an estimated saving (also the row's `Live` button and `/routing live`). The figures are estimates at API list prices, marked `est.`: say so, and never call them tokens saved, a bill or plan allowance.
 - To stop the router everywhere or for good, that is a different thing: `link --remove`, `share --remove` or uninstalling the plugin. Ask which they mean before doing any of those.
 
 ## New project
@@ -82,8 +84,8 @@ Add `--tools claude,codex` when the user names only some tools. Never add `--exp
 
 The router sends nothing by itself. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/router.py" report` prints a short post and a link: totals only (days, replies, tokens and cost per model; the router's own choices kept apart from all model choice), with no project name, file name, prompt, date or session id. Show the user the post as printed and give them the link; they open it, read it and press the button on GitHub themselves. Do not open the link, add `--open`, or post it for them unless they ask in so many words: opening the link already sends the text to GitHub. If their form opens empty, `--copy` puts the text on the clipboard to paste. A report is cumulative for the project, so a later one replaces the earlier one in the total.
 
-What other people reported is added up at https://github.com/islamkmansoori/model-effort-router/blob/community-data/SAVINGS.md (self-reported estimates, not verified).
+What other people reported is added up at https://github.com/islamkmansoori/Lymbix.Ai/blob/community-data/SAVINGS.md (self-reported estimates, not verified).
 
 ## When the user wants updates to arrive by themselves
 
-Claude Code keeps automatic updates off for plugins that are not Anthropic's, and this plugin never changes that by itself. When the user asks for it: find the settings file that declares the marketplace (`extraKnownMarketplaces` with a `model-effort-router` entry; usually `~/.claude/settings.json`, sometimes the project's `.claude/settings.json`) and add `"autoUpdate": true` next to its `source`, changing nothing else in the file. Or tell them the same switch is in `/plugin`, Marketplaces. `status` then shows "Updates: automatic". By hand: `claude plugin update model-effort-router@model-effort-router`.
+Claude Code keeps automatic updates off for plugins that are not Anthropic's, and this plugin never changes that by itself. When the user asks for it: find the settings file that declares the marketplace (`extraKnownMarketplaces` with a `lymbix-ai` entry; usually `~/.claude/settings.json`, sometimes the project's `.claude/settings.json`) and add `"autoUpdate": true` next to its `source`, changing nothing else in the file. Or tell them the same switch is in `/plugin`, Marketplaces. `status` then shows "Updates: automatic". By hand: `claude plugin update lymbix-ai@lymbix-ai`.

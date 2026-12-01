@@ -3,7 +3,7 @@ name: model-effort-router
 description: Choose the model and reasoning effort for a task before handing it to a sub-agent or a separate worker, and decide what to do when a worker fails. Use before you start a sub-agent or a separate worker on a task (a task file, a GitHub issue or a plain prompt), when a worker fails its own tests twice, or when the user asks which model or effort a task needs. It runs one local script and sends nothing about your work anywhere.
 ---
 
-# Choose the model and effort for a task (model-effort-router)
+# Choose the model and effort for a task (Lymbix)
 
 The router is one local script: `{python} "{router}"`. It reads a task, scores it, and prints a model and an effort. It sends nothing about your work anywhere (`--issue` only reads the issue from GitHub). Never run it for ordinary messages: only before work is handed on, or when the user asks.
 

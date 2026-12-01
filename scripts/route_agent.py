@@ -8,8 +8,10 @@ or when the call is skipped, it prints nothing and exits 0, and Claude Code goes
 Skipped: hook disabled in the config (also by the user's own switch, `router.py routing off`, which writes
 `hook.enabled` to .claude/model-router.local.json), a subagent type in `hook.skip_agent_types`, or (with `respect_explicit`)
 a call that already names its model or effort. Every decision is appended to `hook.runs_log` (JSON lines), which
-`router.py audit` reads back; when that file is first created inside a git repository, its name is added to
-`.git/info/exclude` so that it is never committed by accident (`keep_run_data_out_of_git`).
+`router.py audit` and `router.py live` read back; each row carries `time` (local, for people) and `at` (seconds since
+1970, with no time zone to guess). When that file is first created inside a git repository, its name is added to
+`.git/info/exclude` so that it is never committed by accident (`keep_run_data_out_of_git`), together with the names
+of the state file and of the live board's cache.
 
 The same file runs in three places, and exactly one of them routes a call (one voice):
 - a project's own copy (written by `router.py share`, so that a whole team is routed with nothing to install)
@@ -32,8 +34,10 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import pathlib
 import sys
+import time
 from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -53,11 +57,14 @@ def decide(event: Dict[str, Any], cfg: Dict[str, Any], cwd: pathlib.Path,
     ti = dict(event.get("tool_input") or {})
     model_key, effort_key = str(facts.get("model") or "model"), str(facts.get("effort") or "effort")
     kind = str(ti.get(str(facts.get("agent_type") or "")) or "")
-    entry: Dict[str, Any] = {"time": datetime.datetime.now().isoformat(timespec="seconds"),
+    entry: Dict[str, Any] = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "at": round(time.time(), 3),
                              "session": event.get("session_id", ""), "agent_type": kind,
                              "description": str(ti.get(str(facts.get("description") or "")) or "")[:120],
                              # the call's own id: `router.py report` finds the subagent's usage records by it
                              "tool_use_id": str(event.get("tool_use_id") or ""), "tool": tool}
+    default = str((os.environ if env is None else env).get(router.HELPER_DEFAULT_ENV) or "")
+    if default and tool == "claude":        # helpers have a default model of their own here: the board must know
+        entry["helper_default"] = default
     if kind in hk.get("skip_agent_types", []):
         return {"_log": {**entry, "action": "skipped (agent type)"}}
     if hk.get("respect_explicit", True) and (ti.get(model_key) or ti.get(effort_key)):
@@ -85,7 +92,7 @@ def decide(event: Dict[str, Any], cfg: Dict[str, Any], cwd: pathlib.Path,
         out["hookSpecificOutput"]["permissionDecision"] = "allow"
     elif hk.get("permission_decision") in ("allow", "ask"):
         out["hookSpecificOutput"]["permissionDecision"] = hk["permission_decision"]
-        out["hookSpecificOutput"]["permissionDecisionReason"] = f"model-effort-router: {model}/{effort}"
+        out["hookSpecificOutput"]["permissionDecisionReason"] = f"Lymbix: {model}/{effort}"
     out["_log"] = {**entry, "action": "routed", "model": model, "effort": effort, "score": r["score"],
                    "reasons": r["reasons"], "overridden_by": overrides}
     return out
@@ -117,7 +124,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 with lp.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(log) + "\n")
                 if first and cfg.get("keep_run_data_out_of_git", True):   # once per project: git leaves the log alone
-                    router.keep_out_of_git(cwd, [lp.name, pathlib.Path(cfg["state"]).name])
+                    live = str(router.live_rules(cfg).get("cache") or "")    # the live board's cache
+                    router.keep_out_of_git(cwd, [lp.name, pathlib.Path(cfg["state"]).name]
+                                           + ([pathlib.Path(live).name] if live else []))
             except OSError:
                 pass
         if ans:

@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://islamkmansoori.github.io/model-effort-router/sitemap.xml
+Sitemap: https://islamkmansoori.github.io/Lymbix.Ai/sitemap.xml

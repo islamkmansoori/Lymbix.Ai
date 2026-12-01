@@ -1,0 +1,1015 @@
+// Tests for the live board under the row (hooks/board.tsx), and for when the router is asked for it again.
+// Run: claude plugin test .
+// Nothing sits beneath the plugin here: each hook below stands for the engine, and the `process.run` one stands
+// for `scripts/router.py live`, answering with the fields `live --json` prints (the script's own behaviour is
+// checked by tests/test_router.py). The clock is mocked: it moves only when a test moves it. The row itself
+// has its own file, tests/band.test.tsx.
+import { expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
+const HOME = 'https://github.com/islamkmansoori/Lymbix.Ai'
+const EXPLAIN = [
+  'Lymbix picks the model for agents only: the side tasks Claude starts (subagents).',
+  'Your main chat is not changed. Its model is the one you pick (model picker or /model).',
+  'Savings shown are estimates at API list prices. They are not your bill.',
+]
+const PULSE_A = '● Auto model: On · 1 agent working · est. +$0.31 ▲ · /routing'
+const PULSE_B = '○ Auto model: On · 1 agent working · est. +$0.31 ▲ · /routing'
+const STEADY = '● Auto model: On · est. +$0.31 ▲ · /routing'
+const OFF_LINE = '○ Auto model: Off · /routing'
+const STALE = 'The board could not be updated. /routing says why.'
+const HEAD = 'Live · this chat · main chat on Opus 5.5 (your pick)'
+const NOTE = "est. = the same tokens on your main chat's model, at list prices. Not your bill."
+const NO_HELPERS = 'No agents yet in this chat. When Claude starts one, it shows here with its model.'
+const READING = "Reading this chat's records (first time only)."
+const HELPER_MS = 5000 // how long the stand-in's helper runs, on the mocked clock
+// The one call the module makes for the board, and the one for the board as text.
+const ASK = 'live --json --session S1 --transcript /chats/S1.jsonl'
+const ASK_TEXT = 'live --session S1 --transcript /chats/S1.jsonl'
+
+const BAND = {
+  plugin: 'lymbix-ai',
+  component: 'AbovePrompt',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 12,
+    bodyColumns: 80,
+    scroll: { offset: 0, bodyRows: 12 },
+    view: {},
+  },
+} as const
+
+// A slash command as a person types it at the prompt.
+const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } } as const
+const TURN_END = { answer: 'done', durationMs: 1, isAborted: false, turnId: 'T1', reason: 'answer' } as const
+const HELPER = { tool: 'Agent', description: 'Write the tests', prompt: 'Write the tests for the parser.' } as const
+
+const COLUMNS = [
+  { key: 'title', width: 28 },
+  { key: 'model', width: 20, min_columns: 67 },
+  { key: 'tokens', width: 10, align: 'end', min_columns: 79 },
+  { key: 'saved', width: 13, align: 'end' },
+]
+const row = (mark: string, title: string, model: string, tokens: string, saved: string, tone: string) => ({
+  id: `toolu_${title.length}`,
+  mark,
+  title,
+  model,
+  tokens,
+  saved,
+  tone,
+})
+// A total with nothing to add up, as the router sends it before any helper: it takes no row on the board.
+const NO_TOTAL = { ...row('', '', '', '', '', 'plain'), arrow: '', arrow_tone: 'plain' }
+
+// A board with nothing on it.
+const NO_BOARD = { head: '', spark: '', columns: COLUMNS, rows: [], more: '', total: NO_TOTAL, note: '', empty: '' }
+
+// What the router answers about the chat, by what has happened in it.
+const SCENES = {
+  // Before any helper.
+  none: {
+    complete: true,
+    ticker: null,
+    board: { ...NO_BOARD, head: HEAD, empty: NO_HELPERS },
+    refresh_ms: 0,
+  },
+  // A long chat whose records are still being read: no figure yet, and soon asked again.
+  reading: {
+    complete: false,
+    ticker: null,
+    board: { ...NO_BOARD, empty: READING },
+    refresh_ms: 250,
+  },
+  // Three helpers, one still working. The third is of a type that gets no estimate.
+  three: {
+    complete: true,
+    ticker: { text: 'est. +$0.31', tone: 'good', arrow: '▲', arrow_tone: 'good' },
+    board: {
+      head: HEAD,
+      spark: '▁▁▅▆█',
+      columns: COLUMNS,
+      rows: [
+        row('●', 'Write the tests', 'Sonnet 5.5 · medium', '132,000', 'est. +$0.10', 'good'),
+        row('✓', 'Find the login code', 'Sonnet 5.5 · medium', '376,000', 'est. +$0.21', 'good'),
+        row('✓', 'Summarise the changelog', 'Sonnet 5.5 · medium', '9,100', 'no estimate', 'plain'),
+      ],
+      more: '',
+      total: {
+        ...row('', 'Total · 3 agents, 1 working', '2 with an estimate', '517,100', 'est. +$0.31', 'good'),
+        arrow: '▲',
+        arrow_tone: 'good',
+      },
+      note: NOTE,
+      empty: '',
+    },
+    refresh_ms: 3000,
+  },
+  // A helper on a dearer model than the chat's: a loss. Two older helpers are counted in the total only.
+  loss: {
+    complete: true,
+    ticker: { text: 'est. -$0.12', tone: 'bad', arrow: '▼', arrow_tone: 'bad' },
+    board: {
+      head: 'Live · this chat · main chat on Sonnet 5.5 (your pick)',
+      spark: '█▁',
+      columns: COLUMNS,
+      rows: [row('●', 'Review the payment change', 'Opus 5.5 · high', '30,900', 'est. -$0.12', 'bad')],
+      more: '+2 earlier (in the total)',
+      total: {
+        ...row('', 'Total · 3 agents, 1 working', '1 with an estimate', '30,900', 'est. -$0.12', 'bad'),
+        arrow: '▼',
+        arrow_tone: 'bad',
+      },
+      note: NOTE,
+      empty: '',
+    },
+    refresh_ms: 3000,
+  },
+} as const
+
+// The numbers behind the board, as the router sends them. The module never reads them.
+const NUMBERS = {
+  main: { model: 'claude-opus-5-5', effort: 'high' },
+  tasks: [
+    {
+      id: 'toolu_02',
+      agent: 'a2',
+      type: 'general-purpose',
+      chosen: 'sonnet/medium',
+      ran_on: 'claude-sonnet-5-5',
+      status: 'working',
+      started: '2026-11-30T06:01:30.000Z',
+      last: '2026-11-30T06:02:58.000Z',
+      starter: 'claude-opus-5-5',
+      replies: 4,
+      tokens: { input: 9000, output: 3000, cache_read: 118000, cache_write: 2000, total: 132000 },
+      cost_usd: 0.1,
+      baseline_usd: 0.2,
+      saved_usd: 0.1,
+      why_not: '',
+      unpriced_replies: 0,
+    },
+  ],
+  total: {
+    tasks: 3,
+    working: 1,
+    with_estimate: 2,
+    tokens: 517100,
+    cost_usd: 0.307,
+    baseline_usd: 0.614,
+    saved_usd: 0.307,
+    change_usd: 0.05,
+    move: 'up',
+  },
+  series: [
+    [1795341630, 0.0],
+    [1795341660, 0.207],
+    [1795341720, 0.257],
+    [1795341780, 0.307],
+  ],
+}
+
+const ran = (exitCode: number, stdout: string) => ({
+  exitCode,
+  stdout,
+  stderr: '',
+  isStdoutTruncated: false,
+  isStderrTruncated: false,
+})
+
+// Stands for the engine and for the router: answers every call the module makes, and remembers them.
+const engine = (on: On, scene: keyof typeof SCENES) => {
+  const clock = mock.clock(on)
+  const calls: string[][] = []
+  // `slowMs`: how long the router takes to answer. `running` and `most`: its calls under way now, and at most.
+  // `liveError`: the board's own failure (`live` answers an error with no label, as the router does when a
+  // record is not what it expects). `isRefused`: the engine cannot start the command at all, and says so by
+  // rejecting. `isOff`: routing is switched off, so the router sends no figure.
+  // `band`: how the rules show the row. `pulse`: the frames the router sends with the line (none: no beat).
+  const world = {
+    scene,
+    hasPython: true,
+    slowMs: 0,
+    running: 0,
+    most: 0,
+    liveError: '',
+    isRefused: false,
+    isOff: false,
+    band: 'always',
+    pulse: null as { lines: string[]; ms: number; for_ms: number } | null,
+  }
+  // What the status line read after each change; `undefined` stands for no line.
+  const statuses: (string | undefined)[] = []
+  const routing = () => ({
+    on: !world.isOff,
+    where: world.isOff ? 'switch' : 'default',
+    by: 'plugin',
+    by_version: '0.12.0',
+    can_switch: true,
+    why: '',
+    band: world.band,
+    name: 'Lymbix',
+    last: { chosen: 'sonnet/medium', time: '2026-11-30T10:00:30' },
+    count: 3,
+    version: '0.12.0',
+    home: HOME,
+    value: world.isOff ? 'off' : 'on',
+    choices: [
+      { value: 'on', label: 'On (agents only)' },
+      { value: 'off', label: 'Off' },
+    ],
+    flip: { value: 'off', label: 'Turn off' },
+    words: {
+      help: 'What is this?',
+      help_open: 'Hide',
+      live: 'Live',
+      live_open: 'Hide live',
+      link: 'GitHub',
+      on: 'On',
+      off: 'Off',
+      broken: 'Lymbix is not working.',
+      stale: STALE,
+      usage: 'Use /routing, /routing on, /routing off, /routing help or /routing live.',
+    },
+    explain: EXPLAIN,
+    said: '',
+    timing: { after_start_ms: 1500 },
+    ok: true,
+    problem: '',
+  })
+  const live = () => ({
+    live: 1,
+    version: '0.12.0',
+    session: 'S1',
+    found: true,
+    routing: routing(),
+    ...SCENES[world.scene],
+    line: world.isOff ? OFF_LINE : world.pulse === null ? STEADY : world.pulse.lines[0],
+    ...(world.isOff ? { pulse: { lines: [], ms: 0, for_ms: 0 } } : world.pulse === null ? {} : { pulse: world.pulse }),
+    numbers: NUMBERS,
+    took_ms: 1.6,
+  })
+  // `live` without `--json`: the same board as lines of text.
+  const lines = () => {
+    const { board } = SCENES[world.scene]
+
+    return [board.head, board.empty, ...board.rows.map(one => `${one.mark} ${one.title}  ${one.saved}`), board.note]
+      .filter(Boolean)
+      .join('\n')
+  }
+
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'S1' }))
+  on('session.info', () => ({ value: { transcriptPath: '/chats/S1.jsonl' } }))
+  on('command.register', () => ({ value: { command: 'routing' } }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('tool.call', async () => {
+    await clock.sleep(HELPER_MS)
+
+    return { result: { status: 'completed' } }
+  })
+  on('ui.status', (_, e) => {
+    statuses.push(e.text)
+
+    return { value: undefined }
+  })
+  on('process.run', async (_, e) => {
+    const args = e.argv.slice(e.argv.findIndex(word => word.endsWith('scripts/router.py')) + 1)
+
+    calls.push([...args])
+    world.running += 1
+    world.most = Math.max(world.most, world.running)
+
+    if (world.slowMs > 0) {
+      await clock.sleep(world.slowMs)
+    }
+
+    world.running -= 1
+
+    if (world.isRefused) {
+      throw new Error('spawn python3 ENOENT')
+    }
+
+    if (args[0] === 'routing' && (args[1] === 'on' || args[1] === 'off')) {
+      world.isOff = args[1] === 'off'
+    }
+
+    if (!world.hasPython) {
+      return { value: ran(127, '') }
+    }
+
+    if (args[0] === 'live' && world.liveError !== '') {
+      return { value: ran(2, args.includes('--json') ? JSON.stringify({ error: world.liveError }) : world.liveError) }
+    }
+
+    if (args[0] === 'live') {
+      const answer = world.isOff ? { ...live(), ticker: null } : live()
+
+      return { value: ran(0, args.includes('--json') ? JSON.stringify(answer) : lines()) }
+    }
+
+    return { value: ran(0, args.includes('--json') ? JSON.stringify(routing()) : EXPLAIN.join('\n')) }
+  })
+
+  // How many times the router was asked for the board.
+  const asked = () => calls.filter(c => c.join(' ') === ASK).length
+
+  return { calls, clock, world, asked, statuses }
+}
+
+test('Live opens the board under the row and closes the explainer; before any helper it says so', async ($, on) => {
+  const { asked } = engine(on, 'none')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    expect(await ui.find({ type: 'Text', text: NO_HELPERS }), surface).toBeUndefined()
+    await ui.press({ key: 'help' })
+    expect(await ui.find({ type: 'Text', text: EXPLAIN[0] }), surface).toBeDefined()
+
+    await ui.press({ key: 'live' })
+    expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Hide live')
+    expect((await ui.find({ type: 'Button', key: 'help' }))?.text, surface).toBe('What is this?')
+    expect(await ui.find({ type: 'Text', text: EXPLAIN[0] }), surface).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: NO_HELPERS }))?.props.dimColor, surface).toBe(true)
+    expect(await ui.find({ type: 'Text', text: HEAD }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /est\.|Total/ }), surface).toBeUndefined()
+    // No line of columns is drawn for a total that has no words: the board is its head and its one sentence.
+    expect((await ui.findAll({ type: 'Box' })).filter(box => box.props.width !== undefined), surface).toEqual([])
+
+    await ui.press({ key: 'help' }) // and the explainer closes the board
+    expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Live')
+    expect(await ui.find({ type: 'Text', text: NO_HELPERS }), surface).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: EXPLAIN[0] }), surface).toBeDefined()
+
+    await ui.press({ key: 'live' })
+    await ui.press({ key: 'live' }) // pressed again, the board closes
+    expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Live')
+    expect(await ui.find({ type: 'Text', text: NO_HELPERS }), surface).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: EXPLAIN[0] }), surface).toBeUndefined()
+    await ui.unmount()
+  }
+
+  expect(asked()).toBe(1 + SURFACES.length * 2) // once at the start, and once for each time the board opened
+})
+
+test('the board draws the rows the router sent, each figure in the color of its tone', async ($, on) => {
+  engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const colorsOf = async (text: string) => (await ui.findAll({ type: 'Text', text })).map(found => found.props.color)
+
+    expect(await ui.find({ type: 'Text', text: 'Total · 3 agents, 1 working' }), surface).toBeUndefined() // closed
+    await ui.press({ key: 'live' })
+
+    for (const text of [
+      HEAD,
+      '▁▁▅▆█',
+      '● Write the tests',
+      '✓ Find the login code',
+      '✓ Summarise the changelog',
+      'Sonnet 5.5 · medium',
+      '132,000',
+      '376,000',
+      '9,100',
+      'Total · 3 agents, 1 working',
+      '2 with an estimate',
+      '517,100',
+      NOTE,
+    ]) {
+      expect(await ui.find({ type: 'Text', text }), `${surface}: ${text}`).toBeDefined()
+    }
+
+    expect(await colorsOf('est. +$0.10'), surface).toEqual(['success'])
+    expect(await colorsOf('est. +$0.21'), surface).toEqual(['success'])
+    expect(await colorsOf('no estimate'), surface).toEqual(['inactive'])
+    expect(await colorsOf('est. +$0.31'), surface).toEqual(['success', 'success']) // in the row, and the total
+    expect(await colorsOf('▲'), surface).toEqual(['success', 'success'])
+    expect(await ui.find({ type: 'Text', text: STALE }), surface).toBeUndefined()
+
+    // Each column is a box of the width the router gave; the two it marked `end` hold their text at the far side.
+    const boxes = await ui.findAll({ type: 'Box' })
+    const columns = [28, 20, 10, 13].map(width => boxes.filter(box => box.props.width === width))
+
+    expect(columns.map(found => found.length), surface).toEqual([4, 4, 4, 4]) // three helpers and the total
+    expect(columns.map(found => found[0]?.props.justifyContent), surface).toEqual([
+      'flex-start',
+      'flex-start',
+      'flex-end',
+      'flex-end',
+    ])
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('a loss is in the error color with its arrow down, and the line for earlier helpers is shown', async ($, on) => {
+  engine(on, 'loss')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const colorsOf = async (text: string) => (await ui.findAll({ type: 'Text', text })).map(found => found.props.color)
+
+    await ui.press({ key: 'live' })
+    // In the row, on the helper's line and on the total.
+    expect(await colorsOf('est. -$0.12'), surface).toEqual(['error', 'error', 'error'])
+    expect(await colorsOf('▼'), surface).toEqual(['error', 'error'])
+    expect(await ui.find({ type: 'Text', text: '● Review the payment change' }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Opus 5.5 · high' }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '+2 earlier (in the total)' }), surface).toBeDefined()
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('a narrow row leaves out the columns the router marked: tokens first, then the model', async ($, on) => {
+  engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'routing', args: 'live', ...TYPED })
+
+  for (const surface of SURFACES) {
+    for (const [bodyColumns, hasModel, hasTokens] of [
+      [79, true, true],
+      [78, true, false],
+      [67, true, false],
+      [66, false, false],
+      [40, false, false],
+    ] as const) {
+      const ui = await $.ui.mount({ ...BAND, surface, props: { ...BAND.props, bodyColumns } })
+      const where = `${surface} at ${bodyColumns}`
+
+      expect((await ui.find({ type: 'Text', text: 'Sonnet 5.5 · medium' })) !== undefined, where).toBe(hasModel)
+      expect((await ui.find({ type: 'Text', text: '2 with an estimate' })) !== undefined, where).toBe(hasModel)
+      expect((await ui.find({ type: 'Text', text: '132,000' })) !== undefined, where).toBe(hasTokens)
+      expect((await ui.find({ type: 'Text', text: '517,100' })) !== undefined, where).toBe(hasTokens)
+      expect(await ui.find({ type: 'Text', text: '● Write the tests' }), where).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: 'est. +$0.10' }), where).toBeDefined()
+      await ui.unmount()
+    }
+  }
+})
+
+test('board closed: no timer; the router is asked as a helper starts, as it returns, as a turn ends', async ($, on) => {
+  const { asked, calls, clock } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(asked()).toBe(1) // once, at the start
+  await clock.advance(60000)
+  expect(asked()).toBe(1) // the router's interval is 3 seconds, and nobody is looking
+
+  const helper = $.tool.call(HELPER)
+
+  await clock.advance(1499)
+  expect(asked()).toBe(1)
+  await clock.advance(1)
+  expect(asked()).toBe(2) // 1.5 seconds after the helper call began: the delay the router gave
+  await clock.advance(HELPER_MS - 1501)
+  expect(asked()).toBe(2)
+  await clock.advance(1)
+  await helper
+  await clock.settle()
+  expect(asked()).toBe(3) // when it returned
+
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect(asked()).toBe(4) // when a turn ended
+  await clock.advance(60000)
+  expect(asked()).toBe(4)
+  expect(calls.length).toBe(4) // and nothing else was run
+})
+
+test('with the board open the router is asked again at its own interval, and closing stops that', async ($, on) => {
+  const { asked, clock, world } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const before = asked()
+
+    world.scene = 'three'
+    await ui.press({ key: 'live' })
+    expect(asked() - before, surface).toBe(1) // opening asks at once
+    await clock.advance(2999)
+    expect(asked() - before, surface).toBe(1)
+    await clock.advance(1)
+    expect(asked() - before, surface).toBe(2) // 3 seconds: a helper is working
+    await clock.advance(6000)
+    expect(asked() - before, surface).toBe(4)
+
+    world.scene = 'reading' // a long chat is being read: the router asks to be called again sooner
+    await clock.advance(3000)
+    expect(asked() - before, surface).toBe(5)
+    expect(await ui.find({ type: 'Text', text: READING }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /est\./ }), surface).toBeUndefined() // no figure until all is read
+    await clock.advance(250)
+    expect(asked() - before, surface).toBe(6)
+
+    world.scene = 'none' // nothing is working: the router names no interval, so no timer
+    await clock.advance(250)
+    expect(asked() - before, surface).toBe(7)
+    await clock.advance(60000)
+    expect(asked() - before, surface).toBe(7)
+
+    world.scene = 'three'
+    await $.turn.complete(TURN_END) // something happened: asked again, and the timer is back
+    await clock.settle()
+    expect(asked() - before, surface).toBe(8)
+    await clock.advance(3000)
+    expect(asked() - before, surface).toBe(9)
+
+    await ui.press({ key: 'live' }) // closed
+    await clock.advance(60000)
+    expect(asked() - before, surface).toBe(9)
+
+    await ui.press({ key: 'live' })
+    expect(asked() - before, surface).toBe(10)
+    await ui.press({ key: 'help' }) // the explainer takes the board's place: closed as well
+    await clock.advance(60000)
+    expect(asked() - before, surface).toBe(10)
+    await ui.press({ key: 'help' })
+    await ui.unmount()
+  }
+})
+
+test('the router is never asked twice at once: what happens during a call is one more call after it', async ($, on) => {
+  const { asked, calls, clock, world } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await ui.press({ key: 'live' }) // the board is open: the timer is due in 3 seconds
+  world.slowMs = 400 // from here on each answer takes 0.4 seconds
+  world.most = 0
+
+  const before = asked()
+  const start = calls.length
+
+  for (let i = 0; i < 5; i += 1) {
+    void $.turn.complete(TURN_END) // five turns end at once
+  }
+
+  void $.command.run({ command: 'routing', args: 'live', ...TYPED }) // and the person asks for the board as text
+  await clock.settle()
+  expect([asked() - before, world.running]).toEqual([1, 1]) // one call for the five
+  await clock.advance(399)
+  expect([asked() - before, calls.length - start, world.running]).toEqual([1, 1, 1])
+  await clock.advance(1) // answered: the call for the text runs next, alone
+  expect([asked() - before, calls.length - start, world.running]).toEqual([1, 2, 1])
+  expect(calls[calls.length - 1]?.join(' ')).toBe(ASK_TEXT)
+  await clock.advance(400) // then the one call that stands for the four turns that ended meanwhile
+  expect([asked() - before, world.running]).toEqual([2, 1])
+  await clock.advance(400) // and one more: the command opened the board during that call
+  expect([asked() - before, world.running]).toEqual([3, 1])
+  await clock.advance(400)
+  expect([asked() - before, world.running]).toEqual([3, 0]) // all quiet
+  await clock.advance(2999) // the timer runs from the last answer: nothing piled up behind it
+  expect(asked() - before).toBe(3)
+  await clock.advance(1)
+  expect([asked() - before, world.running]).toEqual([4, 1])
+  await clock.advance(60000)
+  expect(world.most).toBe(1)
+  expect(calls.slice(start).every(c => c[0] === 'live')).toBe(true)
+  await ui.unmount()
+})
+
+test("no answer from the router: the last board stays, in grey, with the router's sentence under it", async ($, on) => {
+  const { clock, world } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const colorsOf = async (text: string) => (await ui.findAll({ type: 'Text', text })).map(found => found.props.color)
+
+    await ui.press({ key: 'live' })
+    world.hasPython = false
+    await $.turn.complete(TURN_END)
+    await clock.settle()
+
+    expect((await ui.find({ type: 'Text', text: STALE }))?.props.dimColor, surface).toBe(true)
+    expect((await ui.find({ type: 'Text', text: '● Write the tests' }))?.props.dimColor, surface).toBe(true)
+    expect((await ui.find({ type: 'Text', text: '132,000' }))?.props.dimColor, surface).toBe(true)
+    expect(await colorsOf('est. +$0.10'), surface).toEqual(['inactive'])
+    expect(await colorsOf('est. +$0.31'), surface).toEqual(['success', 'inactive']) // the row keeps its last figure
+    expect(await colorsOf('▲'), surface).toEqual(['success', 'inactive'])
+    expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Hide live') // the row itself stays
+
+    world.hasPython = true
+    await $.turn.complete(TURN_END)
+    await clock.settle()
+    expect(await ui.find({ type: 'Text', text: STALE }), surface).toBeUndefined()
+    expect(await colorsOf('est. +$0.10'), surface).toEqual(['success'])
+    expect((await ui.find({ type: 'Text', text: '● Write the tests' }))?.props.dimColor, surface).toBe(false)
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('a board the router cannot read leaves the row whole: the picker, both buttons and the link stay', async ($, on) => {
+  const { clock, world } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    world.liveError = "The board could not be read (KeyError: 'x')."
+    await $.turn.complete(TURN_END)
+    await clock.settle()
+
+    expect(await ui.find({ type: 'Text', text: /not working/ }), surface).toBeUndefined()
+    expect((await ui.find({ type: 'Button', key: 'help' }))?.text, surface).toBe('What is this?')
+    expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Live')
+    expect((await ui.find({ type: 'Link' }))?.props.href, surface).toBe(HOME)
+
+    if (surface !== 'mobile') {
+      expect((await ui.find({ type: 'Select' }))?.props.value, surface).toBe('on')
+    }
+
+    world.liveError = ''
+    await $.turn.complete(TURN_END)
+    await clock.settle()
+    await ui.unmount()
+  }
+})
+
+test('after a switch to Off the figure leaves the row at once', async ($, on) => {
+  const { clock } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await ui.find({ type: 'Text', text: 'est. +$0.31' })).toBeDefined()
+  await ui.select({ key: 'routing', value: 'off' })
+  await clock.settle()
+  expect((await ui.find({ type: 'Select' }))?.props.value).toBe('off')
+  expect(await ui.find({ type: 'Text', text: 'est. +$0.31' })).toBeUndefined()
+  await ui.select({ key: 'routing', value: 'on' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: 'est. +$0.31' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a command the engine cannot start: the row says the router did not answer, and nothing throws', async ($, on) => {
+  const { clock, world } = engine(on, 'three')
+
+  world.isRefused = true
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect((await ui.find({ type: 'Text' }))?.text).toContain('its router did not answer')
+  expect(await ui.find({ type: 'Select' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('/routing live prints the board as the command line does, and opens it', async ($, on) => {
+  const { calls } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    expect(await ui.find({ type: 'Text', text: '● Write the tests' }), surface).toBeUndefined()
+    expect(await $.command.run({ command: 'routing', args: ' Live ', ...TYPED }), surface).toEqual({
+      text: [
+        HEAD,
+        '● Write the tests  est. +$0.10',
+        '✓ Find the login code  est. +$0.21',
+        '✓ Summarise the changelog  no estimate',
+        NOTE,
+      ].join('\n'),
+    })
+    expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Hide live')
+    expect(await ui.find({ type: 'Text', text: '● Write the tests' }), surface).toBeDefined()
+
+    await $.command.run({ command: 'routing', args: 'help', ...TYPED }) // the explainer takes its place
+    expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Live')
+    expect(await ui.find({ type: 'Text', text: '● Write the tests' }), surface).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: EXPLAIN[0] }), surface).toBeDefined()
+    await ui.press({ key: 'help' })
+    await ui.unmount()
+  }
+
+  expect(calls.filter(c => c.join(' ') === ASK_TEXT).length).toBe(SURFACES.length)
+})
+
+// The heartbeat of the status line, with the rules making the row one line (`band` is `line`).
+const beating = (world: { band: string; pulse: { lines: string[]; ms: number; for_ms: number } | null }, forMs = 9000) => {
+  world.band = 'line'
+  world.pulse = { lines: [PULSE_A, PULSE_B], ms: 700, for_ms: forMs }
+}
+
+test('the status line beats on the clock while the router gives a pulse, and asks again on its interval', async ($, on) => {
+  const { asked, clock, statuses, world } = engine(on, 'three')
+
+  beating(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(statuses.at(-1)).toBe(PULSE_A)
+  expect(asked()).toBe(1)
+
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_B)
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_A)
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_B)
+
+  // The router is asked again after 3 seconds, with the board shut. Its new answer does not restart the beat.
+  const before = statuses.length
+
+  await clock.advance(900)
+  expect(asked()).toBe(2)
+  expect(statuses.length - before).toBe(1) // one beat at 2800 ms (+A), nothing for the unchanged frames
+  expect(statuses.at(-1)).toBe(PULSE_A)
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_B) // 3500 ms: still on the first beat's rhythm, no stutter
+
+  await clock.advance(9000)
+  expect(asked()).toBe(5) // and it keeps asking, every 3 seconds, while the pulse is given
+})
+
+test('the beat stops, and the plain line stands, when the next answer has no pulse; nothing is asked after that', async ($, on) => {
+  const { asked, clock, statuses, world } = engine(on, 'three')
+
+  beating(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1400)
+  world.pulse = null // the work ended
+  await clock.advance(1600)
+  expect(asked()).toBe(2)
+  expect(statuses.at(-1)).toBe(STEADY)
+
+  const after = statuses.length
+
+  await clock.advance(60000)
+  expect(statuses.length).toBe(after) // no beat
+  expect(asked()).toBe(2) // and no asking: with no pulse nothing is asked on a timer
+})
+
+test('with no pulse in line mode the router is never asked on a timer', async ($, on) => {
+  const { asked, clock, statuses, world } = engine(on, 'three')
+
+  world.band = 'line'
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(statuses.at(-1)).toBe(STEADY)
+  await clock.advance(60000)
+  expect(asked()).toBe(1)
+  expect(statuses.filter(one => one !== undefined)).toEqual([STEADY])
+})
+
+test('the beat stops by itself when no new answer comes within for_ms', async ($, on) => {
+  const { clock, statuses, world } = engine(on, 'three')
+
+  beating(world, 2000) // beats of 700 ms: the third (2100 ms) is past the limit
+  world.liveError = '' // the router answers, but its next answer comes after the limit
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  world.slowMs = 60000 // the next asking never comes back in time
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_B)
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_A)
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_A) // the router's own steady line (its first frame), not a beat
+
+  const after = statuses.length
+
+  await clock.advance(10000)
+  expect(statuses.length).toBe(after)
+})
+
+test('no beat while the row is open; it is back when the row closes', async ($, on) => {
+  const { clock, statuses, world } = engine(on, 'three')
+
+  beating(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_B)
+
+  await $.command.run({ command: 'routing', args: '', ...TYPED }) // the row opens: the line is taken away
+  expect(statuses.at(-1)).toBeUndefined()
+
+  const open = statuses.length
+
+  await clock.advance(2000)
+  expect(statuses.length).toBe(open)
+
+  await $.command.run({ command: 'routing', args: 'close', ...TYPED })
+  await clock.settle()
+  expect(statuses.at(-1)).toBe(PULSE_A)
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_B)
+})
+
+test('an old board (the last call failed) stops the beat and takes the figure away', async ($, on) => {
+  const { clock, statuses, world } = engine(on, 'three')
+
+  beating(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  world.liveError = 'The records could not be read.'
+  await clock.advance(3000)
+
+  const after = statuses.length
+
+  await clock.advance(10000)
+  expect(statuses.length).toBe(after)
+  expect(statuses.at(-1)).not.toBe(PULSE_A)
+  expect(statuses.at(-1)).not.toBe(PULSE_B)
+})
+
+// The stand-in cannot give a hook a stale `$.state`, so these go through the module's own path: what is open is
+// kept in the module as well, and an answer that arrives while the row is open must not bring the line back.
+test('a live answer that arrives while the row is open sets no status text and starts no asking on a timer', async ($, on) => {
+  const { asked, clock, statuses, world } = engine(on, 'three')
+
+  beating(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(700)
+  await $.command.run({ command: 'routing', args: '', ...TYPED }) // the row opens
+  await clock.settle()
+
+  const before = statuses.length
+  const askedBefore = asked()
+
+  await $.turn.complete(TURN_END) // an answer arrives while the row is open
+  await clock.settle()
+  expect(asked()).toBe(askedBefore + 1)
+  await clock.advance(30000)
+  expect(asked()).toBe(askedBefore + 1) // nothing is asked on a timer
+  expect(statuses.slice(before).filter(one => one !== undefined)).toEqual([])
+  expect(statuses.at(-1)).toBeUndefined()
+})
+
+test('closing the row while an agent still works asks the router again and the beat is back', async ($, on) => {
+  const { asked, clock, statuses, world } = engine(on, 'three')
+
+  beating(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'routing', args: '', ...TYPED })
+  await clock.advance(5000)
+
+  const askedBefore = asked()
+
+  await $.command.run({ command: 'routing', args: 'close', ...TYPED })
+  await clock.settle()
+  expect(asked()).toBe(askedBefore + 1) // asked again at once
+  expect(statuses.at(-1)).toBe(PULSE_A)
+  await clock.advance(700)
+  expect(statuses.at(-1)).toBe(PULSE_B)
+  await clock.advance(3000)
+  expect(asked()).toBe(askedBefore + 2) // and on the router's interval
+})
+
+// The motion of the status line, as the router sends it: a calm dot while nothing works (four marks, no limit) and
+// a turning circle while an agent works (four marks, a limit).
+const IDLE = ['●', '◉', '○', '◉'].map(mark => `${mark} Auto model: On · est. +$0.31 ▲ · /routing`)
+const WORK = ['◐', '◓', '◑', '◒'].map(mark => `${mark} Auto model: On · 1 agent working · est. +$0.31 ▲ · /routing`)
+const calm = (world: { band: string; pulse: unknown }) => {
+  world.band = 'line'
+  world.pulse = { lines: IDLE, ms: 700, for_ms: 0 }
+}
+const turning = (world: { band: string; pulse: unknown }, forMs = 9000) => {
+  world.band = 'line'
+  world.pulse = { lines: WORK, ms: 300, for_ms: forMs }
+}
+
+for (const scene of ['three', 'reading'] as const) { // `reading` asks to be called again in 250 ms
+  test(`the calm dot moves on the clock with no limit, and the router is never asked on a timer for it (${scene})`, async ($, on) => {
+    const { asked, clock, statuses, world } = engine(on, scene) // `reading` asks to be called again in 250 ms
+
+    calm(world)
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    expect(statuses.at(-1), scene).toBe(IDLE[0])
+    await clock.advance(700)
+    expect(statuses.at(-1), scene).toBe(IDLE[1])
+    await clock.advance(700)
+    expect(statuses.at(-1), scene).toBe(IDLE[2])
+    await clock.advance(700)
+    expect(statuses.at(-1), scene).toBe(IDLE[3])
+    await clock.advance(700)
+    expect(statuses.at(-1), scene).toBe(IDLE[0])
+
+    const count = statuses.length
+
+    await clock.advance(70000) // far past any limit: it goes on
+    expect(statuses.length - count, scene).toBe(100)
+    expect(IDLE, scene).toContain(statuses.at(-1))
+    expect(asked(), scene).toBe(1) // and nothing was asked on a timer
+
+  })
+}
+
+test('idle to working changes the marks and the speed at once, and working back to idle too', async ($, on) => {
+  const { asked, clock, statuses, world } = engine(on, 'three')
+
+  calm(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(700) // idle position 1
+
+  turning(world)
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect(statuses.at(-1)).toBe(WORK[1]) // at once, from the same position
+  expect(asked()).toBe(2)
+  await clock.advance(300)
+  expect(statuses.at(-1)).toBe(WORK[2]) // at the new speed
+  await clock.advance(300)
+  expect(statuses.at(-1)).toBe(WORK[3])
+  await clock.advance(300) // 900 ms: the next asking is at 3000 ms
+  expect(statuses.at(-1)).toBe(WORK[0])
+  await clock.advance(2100)
+  expect(asked()).toBe(3) // the working motion is kept confirmed on the router's interval
+
+  calm(world) // the work ended
+  await clock.advance(3000)
+  expect(asked()).toBe(4)
+  expect(IDLE).toContain(statuses.at(-1))
+
+  const count = statuses.length
+
+  await clock.advance(700)
+  expect(statuses.length - count).toBe(1) // one step in 700 ms: the idle speed
+  await clock.advance(60000)
+  expect(asked()).toBe(4) // and no more askings
+})
+
+test('the for_ms stop applies to the turning circle only', async ($, on) => {
+  const { clock, statuses, world } = engine(on, 'three')
+
+  turning(world, 1000) // steps of 300 ms: the fourth (1200 ms) is past the limit
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  world.slowMs = 60000 // no new answer comes in time
+  await clock.advance(900)
+  expect(statuses.at(-1)).toBe(WORK[3])
+  await clock.advance(300)
+  expect(statuses.at(-1)).toBe(WORK[0]) // stopped on the router's steady line
+
+  const count = statuses.length
+
+  await clock.advance(20000)
+  expect(statuses.length).toBe(count)
+})
+
+test('routing switched off stops the motion and shows the hollow dot; the calm dot is back when it is on', async ($, on) => {
+  const { clock, statuses, world } = engine(on, 'three')
+
+  calm(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1400)
+  await $.command.run({ command: 'routing', args: 'close', ...TYPED })
+  await $.command.run({ command: 'routing', args: 'off', ...TYPED })
+  await $.command.run({ command: 'routing', args: 'close', ...TYPED })
+  await clock.settle()
+  expect(statuses.at(-1)).toBe(OFF_LINE)
+
+  const count = statuses.length
+
+  await clock.advance(30000)
+  expect(statuses.length).toBe(count)
+
+  await $.command.run({ command: 'routing', args: 'on', ...TYPED })
+  await $.command.run({ command: 'routing', args: 'close', ...TYPED })
+  await clock.settle()
+  expect(IDLE).toContain(statuses.at(-1))
+  await clock.advance(700)
+  expect(IDLE).toContain(statuses.at(-1))
+})
+
+test('opening the row stops the calm dot and closing brings it back', async ($, on) => {
+  const { clock, statuses, world } = engine(on, 'three')
+
+  calm(world)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(700)
+  await $.command.run({ command: 'routing', args: '', ...TYPED })
+  expect(statuses.at(-1)).toBeUndefined()
+
+  const count = statuses.length
+
+  await clock.advance(10000)
+  expect(statuses.length).toBe(count)
+  await $.command.run({ command: 'routing', args: 'close', ...TYPED })
+  await clock.settle()
+  expect(IDLE).toContain(statuses.at(-1))
+
+  const back = statuses.length
+
+  await clock.advance(1400)
+  expect(statuses.length - back).toBe(2)
+})

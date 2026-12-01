@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 from typing import Any, Dict
@@ -21,6 +22,7 @@ os.environ[router.MACHINE_ENV] = str(ISOLATED / "machine")
 os.environ["CLAUDE_CONFIG_DIR"] = str(ISOLATED / "claude")
 (ISOLATED / "claude").mkdir()
 os.environ.pop("CODEX_HOME", None)
+os.environ.pop("CLAUDE_CODE_SUBAGENT_MODEL", None)
 CFG = router.load_config(pathlib.Path("/nonexistent"))
 failures = 0
 
@@ -28,8 +30,8 @@ failures = 0
 def check(cond: bool, label: str, info: object = None) -> None:
     global failures
     print(("PASS " if cond else "FAIL ") + label)
-    if not cond and info is not None:
-        print("     got:", str(info)[:600])
+    if not cond and info is not None:   # as plain ASCII: a console may not have the board's marks
+        print("     got:", str(info)[:600].encode("ascii", "backslashreplace").decode("ascii"))
     failures += 0 if cond else 1
 
 
@@ -303,6 +305,53 @@ def main() -> int:
           "sessions can be kept by what they mention, or left out by id")
     rep = "\n".join(router.savings_report(sv))
     check("Subagents:** $0.01 against $0.02" in rep and "claude-unknown-9" in rep, "the report states both totals", rep)
+
+    print("== prices: a long prompt pays the long price, and a model with no price is never guessed")
+    # 1. Haiku 5.5 is priced by prompt length: above 100,000 prompt tokens (input + cache read + cache write) a reply
+    #    pays five times as much; a prompt of exactly 100,000 does not
+    at_limit = {"input_tokens": 60_000, "output_tokens": 1_000, "cache_read_input_tokens": 40_000}
+    over_limit = {**at_limit, "cache_creation_input_tokens": 1}
+    hk5 = "claude-haiku-5-5"
+    check(CFG["prices_long"][hk5] == {"over": 100000, "price": [0.5, 2.5, 0.05]} and router.prompt_size(at_limit) == 100_000
+          and abs(router.cost_of(hk5, at_limit, CFG) - 0.0069) < 1e-12
+          and abs(router.cost_of(hk5, over_limit, CFG) - (0.0345 + 0.5 * 1.25 / 1e6)) < 1e-12
+          and abs(router.cost_of(hk5 + "-20261001", over_limit, CFG) - router.cost_of(hk5, over_limit, CFG)) < 1e-12,
+          "Haiku 5.5: a reply with a prompt over 100,000 tokens pays the long price; one at the limit does not",
+          (router.cost_of(hk5, at_limit, CFG), router.cost_of(hk5, over_limit, CFG)))
+    check(all(abs(router.cost_of(m, over_limit, CFG) - router.usage_cost(over_limit, router.price_of(m, CFG["prices"]))) < 1e-12
+              for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5", "claude-fable-5-2", "claude-opus-5"))
+          and router.price_at("claude-opus-5-5", 10**7, CFG) == CFG["prices"]["claude-opus-5-5"]
+          and router.price_tiers(CFG) == [100000]
+          and [router.tier_of(n, [100000]) for n in (0, 100_000, 100_001, 5_000_000)] == ["0", "0", "100001", "100001"]
+          and router.price_at(hk5, 100_001, CFG) == [0.5, 2.5, 0.05] and router.price_at(hk5, 0, CFG) == [0.1, 0.5, 0.01],
+          "a model with no long-prompt row pays its one price at any length; totals kept per tier price the same way")
+    # 2. a model with no price is counted and never guessed; Fable 5.1 has a price of its own
+    check(router.cost_of("claude-unknown-9", over_limit, CFG) is None and router.price_at("claude-unknown-9", 5, CFG) is None
+          and router.spend([{"model": "claude-unknown-9", "usage": over_limit}], CFG) == 0.0
+          and router.savings([{"model": "claude-unknown-9", "usage": over_limit, "subagent": False, "session": "s", "day": "2026-11-20"}],
+                             CFG)["unpriced"] == {"claude-unknown-9": 1}
+          and router.price_of("claude-fable-5-1", CFG["prices"]) == [10.0, 50.0, 0.25]
+          and router.price_of("claude-fable-5-2-20261101", CFG["prices"]) == [8.0, 40.0, 0.2],
+          "a model with no price is counted and never guessed; Fable 5.1 has its own price")
+    # 3. the other models give the same totals as before, at any prompt length; only the long Haiku 5.5 reply moved
+    long_u = {"input_tokens": 900_000, "output_tokens": 50_000, "cache_read_input_tokens": 400_000,
+              "cache_creation": {"ephemeral_5m_input_tokens": 30_000, "ephemeral_1h_input_tokens": 20_000}}
+    p_recs = [{"model": m, "usage": u, "subagent": sub_, "session": "p1", "day": "2026-11-20", "agent": "", "spawns": []}
+              for m, u, sub_ in (("claude-opus-5-5", long_u, False), ("claude-sonnet-5-5", long_u, True), ("claude-sonnet-5-5", u1, True),
+                                 ("claude-haiku-4-5", long_u, True), (hk5, long_u, True), (hk5, u1, True))]
+    old_way = {m: sum(router.usage_cost(r["usage"], router.price_of(m, CFG["prices"])) for r in p_recs if r["model"] == m)
+               for m in {r["model"] for r in p_recs}}
+    p_sv = router.savings(p_recs, CFG)
+    p_days, _ = router.usage_by_day(p_recs, CFG)
+    by_sv = {r["model"]: r["cost"] for r in p_sv["rows"]}
+    by_day = {m: v["cost"] for m, v in p_days["2026-11-20"]["models"].items()}
+    short_priced = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5")
+    long_haiku = router.usage_cost(long_u, [0.5, 2.5, 0.05]) + router.usage_cost(u1, [0.1, 0.5, 0.01])
+    check(all(abs(by_sv[m] - old_way[m]) < 1e-9 and abs(by_day[m] - old_way[m]) < 1e-9 for m in short_priced)
+          and abs(by_sv[hk5] - long_haiku) < 1e-9 and abs(by_day[hk5] - long_haiku) < 1e-9 and long_haiku > 4 * old_way[hk5]
+          and abs(router.spend(p_recs, CFG) - (sum(old_way[m] for m in short_priced) + long_haiku)) < 1e-9
+          and abs(p_sv["all"]["at_baseline"] - sum(router.usage_cost(r["usage"], [4.0, 20.0, 0.2]) for r in p_recs)) < 1e-9,
+          "savings, usage_by_day and spend give the same totals as before for the other models", (by_sv, old_way))
 
     print("== readiness (advice before starting)")
     vague = "# T\n\n**Acceptance criteria**\n1. The page works correctly.\n2. Given a valid code, then the total shows the discounted price.\n3. Loads properly\n"
@@ -671,6 +720,23 @@ def main() -> int:
     check(rm_ok and not copy_dir.exists() and st3 == keep and "Removed" in rm_said[0],
           "share --remove takes the copy and its hooks out and leaves the other settings as they were", st3)
     check("nothing to remove" in router.share(team, remove=True)[1][0], "removing twice says there is nothing to remove")
+    # a project shared before the rename carries the session-start hook with the old name in its message
+    was = pathlib.Path(tempfile.mkdtemp(prefix="shared-before-"))
+    (was / ".claude").mkdir()
+    cmds_now = router.hook_commands("${CLAUDE_PROJECT_DIR}/" + router.SHARED_MARK)
+    old_check = cmds_now["check"].replace("Lymbix: ", "model-effort-router: ")
+    old_hooks = {"hooks": {"PreToolUse": [{"matcher": "Agent", "hooks": [{"type": "command", "command": cmds_now["route"], "timeout": 15}]}],
+                           "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": old_check, "timeout": 10}]}]}}
+    (was / ".claude" / "settings.json").write_text(json.dumps(old_hooks), encoding="utf-8")
+    up_ok, _ = router.share(was)
+    up = json.loads((was / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    starts = [h["command"] for g in up["hooks"]["SessionStart"] for h in g["hooks"]]
+    (was / ".claude" / "settings.json").write_text(json.dumps(old_hooks), encoding="utf-8")
+    gone_ok, _ = router.share(was, remove=True)
+    gone = json.loads((was / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    check(old_check != cmds_now["check"] and up_ok and len(starts) == 1 and "Lymbix: " in starts[0]
+          and len(up["hooks"]["PreToolUse"]) == 1 and gone_ok and not gone.get("hooks"),
+          "share still knows the hooks it wrote before the rename: an update replaces them, --remove takes them out", up)
     fresh = pathlib.Path(tempfile.mkdtemp(prefix="fresh-"))
     check(router.share(fresh)[0] and list(json.loads((fresh / ".claude" / "settings.json").read_text())) == ["hooks"],
           "share works in a project that has no .claude folder yet")
@@ -737,9 +803,11 @@ def main() -> int:
     check(len(m1) == 1 and m1[0]["spawns"] == ["call-1", "call-2", "call-3"] and {r["agent"] for r in recs} == {"", "a1", "a2", "a3"},
           "a usage record names its subagent and every subagent start its reply carries, across streamed lines", m1)
     rep, local = router.build_report(rp_proj, [rp_tr], cfg_r)
-    check(rep["routed"] == {"subagents": 2, "replies": 2, "tokens": 3_200_000, "cost_usd": 0.4, "parent_usd": 16.0, "saved_usd": 15.6},
+    # the two Haiku 5.5 subagents have prompts of two and one million tokens, so they pay the long-prompt price
+    # (`prices_long`, five times the short one): 1.5 + 0.5, where the short price alone gave 0.3 + 0.1
+    check(rep["routed"] == {"subagents": 2, "replies": 2, "tokens": 3_200_000, "cost_usd": 2.0, "parent_usd": 16.0, "saved_usd": 14.0},
           "the router's own part: what the subagents it routed cost, against the model that started them", rep["routed"])
-    check((rep["cost_usd"], rep["baseline_usd"], rep["saved_usd"], rep["days"], rep["replies"], rep["tokens"]) == (9.4, 30.0, 20.6, 2, 5, 6_300_000),
+    check((rep["cost_usd"], rep["baseline_usd"], rep["saved_usd"], rep["days"], rep["replies"], rep["tokens"]) == (11.0, 30.0, 19.0, 2, 5, 6_300_000),
           "all model choice: every priced reply against the baseline, kept apart from the router's part", rep)
     check(local["routed_starts"] == 3 and local["no_record"] == 1 and local["no_parent_price"] == 0,
           "a routed start whose usage records are gone is counted as missing, not guessed", local)
@@ -763,7 +831,7 @@ def main() -> int:
     check({k: v for k, v in rep3.items()} == rep, "days already counted stay counted after Claude Code deletes their transcripts", rep3)
     (rp_tr / "sess-2.jsonl").write_text(reply("m9", "claude-opus-5-5", "2026-11-22", 1_000_000, 0) + "\n", encoding="utf-8")
     rep4, local4 = router.build_report(rp_proj, [rp_tr], cfg_r)
-    check((rep4["days"], rep4["cost_usd"], rep4["baseline_usd"]) == (3, 13.4, 34.0) and rep4["routed"] == rep["routed"]
+    check((rep4["days"], rep4["cost_usd"], rep4["baseline_usd"]) == (3, 15.0, 34.0) and rep4["routed"] == rep["routed"]
           and (local4["from"], local4["to"]) == ("2026-11-20", "2026-11-22"), "a new day is added to the days already counted", rep4)
     no_log = json.loads(json.dumps(router.usage_by_day(router.read_usage([rp_tr]), cfg_r)[0]))
     kept_days = json.loads((rp_proj / CFG["state"]).read_text(encoding="utf-8"))["report"]["days"]
@@ -903,6 +971,8 @@ def main() -> int:
         for p in sorted(root.rglob("*")):
             rel = p.relative_to(root).as_posix()
             if skip and (rel == skip or rel.startswith(skip + "/")):
+                continue
+            if rel == "Library" or rel.startswith("Library/"):      # macOS's own Python keeps its bytecode cache in the home
                 continue
             out[rel] = p.read_bytes() if p.is_file() else "<dir>"
         return out
@@ -1333,7 +1403,7 @@ def main() -> int:
 
     # 18. the plugin's hooks.json is byte for byte what hook_commands() builds, with the band's module named first
     hc = router.hook_commands("${CLAUDE_PLUGIN_ROOT}/scripts/route_agent.py")
-    built = {"description": "Route each subagent to a Claude model and effort chosen from its task (model-effort-router).",
+    built = {"description": "Route each subagent to a Claude model and effort chosen from its task (Lymbix).",
              "modules": ["./band.tsx"],
              "hooks": {"PreToolUse": [{"matcher": "Agent", "hooks": [{"type": "command", "command": hc["route"], "timeout": 15}]}],
                        "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": hc["check"], "timeout": 10}]}]}}
@@ -1377,20 +1447,34 @@ def main() -> int:
           and ok21 and (h21 / ".claude" / "settings.json").read_bytes() == own21,
           "a settings file keeps the user's own characters, and --remove puts it back byte for byte", wrote21[:200])
 
-    # 22. a plugin older than the first one that knows about `link` is named in the plan (both would route)
+    # 22. a plugin older than the first one that knows about `link` is named in the plan (both would route). Such a
+    #     version exists only under the plugin's old id, and no update reaches it there: the plan says how to move over
     h22 = new_home(".claude/plugins")
     (h22 / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
-        {"version": 2, "plugins": {router.PLUGIN_ID: [{"scope": "project", "version": "0.9.0"}]}}), encoding="utf-8")
+        {"version": 2, "plugins": {router.OLD_PLUGIN_ID: [{"scope": "project", "version": "0.9.0"}]}}), encoding="utf-8")
     old22 = said_by(lk(h22))
     (h22 / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
-        {"version": 2, "plugins": {router.PLUGIN_ID: [{"scope": "project", "version": router.VERSION}]}}), encoding="utf-8")
+        {"version": 2, "plugins": {router.OLD_PLUGIN_ID: [{"scope": "project", "version": "0.11.0"}],
+                                   router.PLUGIN_ID: [{"scope": "user", "version": router.VERSION}]}}), encoding="utf-8")
     new22 = said_by(lk(h22))
     (h22 / ".claude" / "plugins" / "installed_plugins.json").write_text("not json", encoding="utf-8")
     bad22 = lk(h22)
-    check("The plugin installed here is 0.9.0" in old22 and "claude plugin update" in old22
+    check("The plugin installed here is 0.9.0" in old22 and "moves to the new name by itself" in old22
+          and "claude plugin marketplace update " + router.OLD_MARKETPLACE in old22
           and "The plugin installed here" not in new22 and router.link_ok(bad22)
           and router.older_plugin(h22 / "nowhere") == "",
-          "an older plugin is named in the plan; a current one, or a list that cannot be read, is not", old22)
+          "a plugin too old to know `link` is named with the way to move over; a current one, or a list that cannot be read, is not", old22)
+
+    # 22b. the plugin on for the whole machine under its OLD name already routes everywhere: no hooks are written,
+    #      and the plan says that install gets no update and how to move over
+    h22b = new_home(".claude")
+    (h22b / ".claude" / "settings.json").write_text(json.dumps({"enabledPlugins": {router.OLD_PLUGIN_ID: True}}), encoding="utf-8")
+    p22b = lk(h22b)
+    said22b = said_by(p22b)
+    check("No hooks are written" in said22b and "under its old name" in said22b and "moves to the new name by itself" in said22b
+          and "claude plugin marketplace update " + router.OLD_MARKETPLACE in said22b
+          and not any(st["kind"] == "hook" for t in p22b["tools"] for st in t["steps"]),
+          "the old-name plugin on for the whole machine: link writes no hooks and says how to move over", said22b)
 
     print("== the switch: routing on or off in one folder, for one person")
     import subprocess
@@ -1420,7 +1504,8 @@ def main() -> int:
     st2 = router.routing_state(sw, env=quiet, session="one")
     check(ok2 and not local.exists() and '"model"' in out2 and st2["on"] and st2["where"] == "default"
           and st2["count"] == 1 and st2["last"] and st2["last"]["chosen"] == "sonnet/medium"
-          and router.routing_state(sw, env=quiet, session="another")["count"] == 0 and st2["band"] == "always",
+          and router.routing_state(sw, env=quiet, session="another")["count"] == 0 and st2["band"] == "line"
+          and st2["home"] == "https://github.com/" + router.HOME_REPO and st2["name"] == "Lymbix",
           "`routing on` removes the switch, the hook routes again, and the state names this session's last choice", st2)
 
     # 3. the project's own rules say off: `on` says it over them for you alone, and their file is not changed
@@ -1487,17 +1572,816 @@ def main() -> int:
               and ("WARNING" in "\n".join(router.routing_lines(st6))) is (not can),
               f"a project's own copy at {ver}: the switch {'works' if can else 'is refused with the way to update it'}", st6)
 
-    # 7. the plugin names its band module, the file is there, and the band asks nothing but `routing`
+    # 6b. the plugin still on under its old name is called out: both on (routed twice), only the old one on (no
+    #     update, how to move over), and the old one on in a project's own settings
+    h6 = new_home(".claude")
+    us6 = h6 / ".claude" / "settings.json"
+    us6.write_text(json.dumps({"enabledPlugins": {router.OLD_PLUGIN_ID: True, router.PLUGIN_ID: True}}), encoding="utf-8")
+    both6 = "\n".join(router.machine_status(CFG, h6, env_of(h6)))
+    us6.write_text(json.dumps({"enabledPlugins": {router.PLUGIN_ID: True}}), encoding="utf-8")
+    one6 = "\n".join(router.machine_status(CFG, h6, env_of(h6)))
+    check("also on under its old name" in both6 and "routed twice" in both6
+          and "claude plugin uninstall " + router.OLD_PLUGIN_ID in both6
+          and "old name" not in one6 and router.PLUGIN_ID == "lymbix-ai@lymbix-ai",
+          "status warns when the plugin is also on under its old name, and only then", both6)
+    us6.write_text(json.dumps({"enabledPlugins": {router.OLD_PLUGIN_ID: True}}), encoding="utf-8")
+    old6 = "\n".join(router.machine_status(CFG, h6, env_of(h6)))
+    check("also on" not in old6 and "Every project: routed. The plugin is on for the whole machine, under its old name." in old6
+          and "moves to the new name by itself" in old6 and "claude plugin marketplace update " + router.OLD_MARKETPLACE in old6
+          and "WARNING" not in old6,
+          "only the old-name plugin on: status says it routes, and that it moves to the new name by itself", old6)
+    # an install that has moved keeps its marketplace's old name: `lymbix-ai@model-effort-router` is the plugin too
+    moved = router.PLUGIN_NAME + "@" + router.OLD_MARKETPLACE
+    us6.write_text(json.dumps({"enabledPlugins": {moved: True},
+                               "extraKnownMarketplaces": {router.OLD_MARKETPLACE: {"source": {"source": "github", "repo": "x/y"}, "autoUpdate": True}}}), encoding="utf-8")
+    moved6 = "\n".join(router.machine_status(CFG, h6, env_of(h6)))
+    p_moved = lk(h6)
+    us6.write_text(json.dumps({"enabledPlugins": {moved: True, router.PLUGIN_ID: True}}), encoding="utf-8")
+    twice6 = "\n".join(router.machine_status(CFG, h6, env_of(h6)))
+    check("Every project: routed. The plugin is on for the whole machine." in moved6 and "WARNING" not in moved6 and "old name" not in moved6
+          and "No hooks are written" in said_by(p_moved) and not any(st["kind"] == "hook" for t in p_moved["tools"] for st in t["steps"])
+          and router.plugin_ids({moved: True, router.PLUGIN_ID: False, "other@x": True}) == [moved]
+          and "on twice" in twice6 and "routed twice" in twice6 and "claude plugin uninstall " in twice6,
+          "an install that moved by the rename map (lymbix-ai under its marketplace's old name) is the plugin; two installs at once are called out", moved6)
+    us6.write_text(json.dumps({"enabledPlugins": {router.PLUGIN_ID: True}}), encoding="utf-8")
+    pr6 = pathlib.Path(tempfile.mkdtemp(prefix="oldscope-")).resolve()
+    (pr6 / ".claude").mkdir()
+    (pr6 / router.PROJECT_SETTINGS).write_text(json.dumps({"enabledPlugins": {router.OLD_PLUGIN_ID: True}}), encoding="utf-8")
+    proj6 = "\n".join(router.machine_status(CFG, h6, env_of(h6), cwd=pr6))
+    (pr6 / ".claude" / "settings.local.json").write_text(json.dumps({"enabledPlugins": {router.OLD_PLUGIN_ID: False}}), encoding="utf-8")
+    off6 = "\n".join(router.machine_status(CFG, h6, env_of(h6), cwd=pr6))
+    check("project scope" in proj6 and "--scope project" in proj6 and "routed twice" in proj6 and "old name" not in off6,
+          "the old-name plugin switched on in a project's own settings is found, with the scope to remove it from", proj6)
+
+    # 7. the row's module (hooks/*.ts, *.tsx: the entry file and whatever it imports) asks the router and draws the
+    #    answer. It names only the commands `routing` and `live`, and holds no model name, no dollar field and no
+    #    number formatting of its own. The files are found by listing the folder.
     hj = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    band = (ROOT / "hooks" / "band.tsx").read_text(encoding="utf-8")
-    check(hj.get("modules") == ["./band.tsx"] and set(hj["hooks"]) == {"PreToolUse", "SessionStart"}
-          and "'routing'" in band and "scripts/router.py" in band and "route_agent" not in band
-          and CFG["band"]["show"] == "always",
-          "hooks.json names the band module beside the two command hooks, and the band only asks `routing`")
+    band_files = {f.name: f.read_text(encoding="utf-8") for f in sorted((ROOT / "hooks").iterdir())
+                  if f.is_file() and f.suffix in (".ts", ".tsx")}
+    cmd_names = set(re.findall(r'sub\.add_parser\("([a-z-]+)"', (ROOT / "scripts" / "router.py").read_text(encoding="utf-8")))
+    # a command is named as a quoted word of its own ('live'); a JSX attribute (key="live") is not a command
+    cmds_named = {name: {c for c in cmd_names if re.search(r"(?<![=\w])(['\"])" + re.escape(c) + r"\1", text)}
+                  for name, text in band_files.items()}
+    words_banned = {name: [w for w in ("sonnet", "opus", "haiku", "fable") if w in text.lower()]
+                    + [w for w in ("_usd", "toFixed") if w in text] for name, text in band_files.items()}
+    check(hj.get("modules") == ["./band.tsx"] and set(hj["hooks"]) == {"PreToolUse", "SessionStart"} and "band.tsx" in band_files
+          and {"routing", "live", "status", "report", "link"} <= cmd_names
+          and set().union(*cmds_named.values()) <= {"routing", "live"} and any("routing" in v for v in cmds_named.values())
+          and any("scripts/router.py" in text for text in band_files.values())
+          and not any("route_agent" in text for text in band_files.values())
+          and not any(words_banned.values()) and CFG["band"]["show"] == "line",
+          "hooks.json names the band module beside the two command hooks; the module's files ask only `routing` and "
+          "`live`, and hold no model name, no dollar field and no number formatting",
+          ({k: sorted(v) for k, v in cmds_named.items()}, {k: v for k, v in words_banned.items() if v}))
+
+    # 8. the row's words: `routing --json` carries everything the row shows, built from the name in the rules
+    rw = pathlib.Path(tempfile.mkdtemp(prefix="row-words-")).resolve()
+
+    def routing_cmd(*args: str) -> str:
+        lv_was = os.getcwd()
+        os.chdir(rw)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                router.main(["routing", *args])
+            return out.getvalue()
+        finally:
+            os.chdir(lv_was)
+
+    def files_in(folder: pathlib.Path) -> list:
+        return sorted(str(f.relative_to(folder)).replace(os.sep, "/") for f in folder.rglob("*") if f.is_file())
+
+    j_on = json.loads(routing_cmd("--json"))
+    check(all(k in j_on for k in ("on", "where", "by", "by_version", "can_switch", "why", "band", "name", "last", "count",
+                                  "version", "home", "ok", "problem"))
+          and j_on["value"] == "on" and j_on["choices"] == [{"value": "on", "label": "On (agents only)"}, {"value": "off", "label": "Off"}]
+          and j_on["flip"] == {"value": "off", "label": "Turn off"}
+          and {k: j_on["words"][k] for k in ("help", "help_open", "live", "live_open", "link", "broken", "stale")}
+          == {"help": "What is this?", "help_open": "Hide", "live": "Live", "live_open": "Hide live", "link": "GitHub",
+              "broken": "Lymbix is not working.", "stale": "The board could not be updated. /routing says why."}
+          and j_on["explain"] == ["Lymbix picks the model for agents only: the side tasks Claude starts (subagents).",
+                                  "Your main chat is not changed. Its model is the one you pick (model picker or /model).",
+                                  "Savings shown are estimates at API list prices. They are not your bill."]
+          and j_on["timing"] == {"after_start_ms": CFG["live"]["after_start_ms"]} and j_on["said"] == "" and files_in(rw) == [],
+          "`routing --json` carries the picker's value and choices, the one-press switch, the buttons' words, the "
+          "explainer and the timing; asking writes nothing and says nothing", j_on)
+    j_off = json.loads(routing_cmd("off", "--json"))
+    wrote_off = files_in(rw)
+    said_off = json.loads((rw / router.LOCAL_CONFIG).read_text(encoding="utf-8"))
+    explain_off = routing_cmd("--explain")
+    j_back = json.loads(routing_cmd("on", "--json"))
+    check(j_off["value"] == "off" and not j_off["on"] and j_off["flip"] == {"value": "on", "label": "Turn on"}
+          and j_off["said"] == "Lymbix is off in this folder: agents run on your main chat's model."
+          and j_off["explain"] == ["Lymbix is off in this folder: agents run on your main chat's model.",
+                                   "Your main chat is not changed. Its model is the one you pick (model picker or /model).",
+                                   'Pick "On (agents only)" to let it choose a model for each agent.']
+          and j_back["value"] == "on" and j_back["said"] == ("Lymbix is on in this folder: it picks a model for each agent. "
+                                                              "Your main chat keeps your model.")
+          and json.loads(routing_cmd("--json"))["said"] == "",
+          "`said` is one sentence about this folder, filled only by a call that switched", (j_off["said"], j_back["said"]))
+    check(wrote_off == [str(router.LOCAL_CONFIG).replace(os.sep, "/")] and said_off == {"hook": {"enabled": False}}
+          and files_in(rw) == [] and explain_off == "\n".join(j_off["explain"]) + "\n"
+          and routing_cmd("--explain") == "\n".join(j_on["explain"]) + "\n",
+          "`routing --explain` prints the explainer's lines and nothing else; `on` and `off` still write only your own local file",
+          (wrote_off, explain_off))
+    lines9 = j_on["explain"] + j_off["explain"]
+    spoken9 = [c["label"] for c in j_on["choices"]] + list(j_on["words"].values()) + [j_on["flip"]["label"], j_off["flip"]["label"],
+                                                                                    j_off["said"], j_back["said"]]
+    check(all(len(x) <= 90 for x in lines9) and sum("(subagents)" in x for x in lines9) == 1
+          and not any("subagent" in x.replace("(subagents)", "").lower() for x in lines9 + spoken9),
+          "each explainer line is 90 characters or fewer, and \"subagent\" appears only as the gloss of \"agent\"",
+          [len(x) for x in lines9])
+    (rw / ".claude").mkdir(exist_ok=True)
+    (rw / router.PROJECT_CONFIG).write_text('{"band": {"name": "Acme"}, "live": {"after_start_ms": 900}}', encoding="utf-8")
+    j_acme = json.loads(routing_cmd("off", "--json"))
+    j_acme_on = json.loads(routing_cmd("on", "--json"))
+    told = json.dumps([j_acme[k] for k in ("words", "explain", "said", "choices", "flip")] + [j_acme_on["explain"], j_acme_on["said"]])
+    check(j_acme["name"] == "Acme" and j_acme["words"]["broken"] == "Acme is not working." and j_acme["said"].startswith("Acme is off")
+          and j_acme_on["explain"][0].startswith("Acme picks the model") and "Lymbix" not in told
+          and j_acme["timing"] == {"after_start_ms": 900},
+          "every sentence of the row is built from the name in the rules (`band.name`), and the timing is a rule too", told)
+    (rw / router.PROJECT_CONFIG).write_text('{"live": {"after_start_ms": "soon", "max_rows": 2, "count_types": "all"}}', encoding="utf-8")
+    odd_rules = router.load_config(rw / router.PROJECT_CONFIG)
+    j_odd = json.loads(routing_cmd("--json"))
+    (rw / router.PROJECT_CONFIG).write_text('{"live": null}', encoding="utf-8")
+    j_null = json.loads(routing_cmd("--json"))
+    check(j_odd["timing"] == j_null["timing"] == {"after_start_ms": CFG["live"]["after_start_ms"]}
+          and router.live_rules(odd_rules)["max_rows"] == 2 and router.live_rules(odd_rules)["count_types"] == ["general-purpose"]
+          and router.live_rules(CFG) == CFG["live"],
+          "a value of the wrong kind in the board's rules is passed over: the shipped one stands, and the row still answers", j_odd["timing"])
+    (rw / router.PROJECT_CONFIG).write_text("{broken", encoding="utf-8")
+    bad10 = json.loads(routing_cmd("--json"))
+    was10 = os.getcwd()
+    os.chdir(rw)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rw_code = router.main(["live", "--json"])
+    finally:
+        os.chdir(was10)
+    check("not valid JSON" in bad10["error"] and bad10["words"] == {"broken": "Lymbix is not working."}
+          and rw_code == 2 and "not valid JSON" in json.loads(buf.getvalue())["error"],
+          "a rules file that cannot be read: `routing --json` and `live --json` both answer {\"error\": ...} with exit 2", bad10)
+
+    print("== the live board: this chat's helpers, and the estimated saving so far")
+    import datetime as _dt
+    import time as _time
+    T0 = float(int(_time.time()) // 86400 * 86400 - 2 * 86400 + 36000)   # two days ago, 10:00 UTC: no test depends on today's date
+    seen_live: list = []          # every answer this section gets, for the checks on wording at its end
+
+    def zt(seconds: float) -> str:
+        return _dt.datetime.fromtimestamp(T0 + seconds, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    def lreply(mid: str, model: str, usage: Any, at: float, agent: str = "", calls: Any = (), session: str = "sess-1") -> bytes:
+        u = usage if isinstance(usage, dict) else {"input_tokens": usage[0], "output_tokens": usage[1]}
+        d: Dict[str, Any] = {"type": "assistant", "timestamp": zt(at), "sessionId": session, "effort": "high",
+                             "message": {"id": mid, "model": model, "usage": u,
+                                         "content": [{"type": "text", "text": "words nobody may see " * 30}] + [
+                                             {"type": "tool_use", "name": "Agent", "id": c,
+                                              "input": {"description": "words nobody may see", "prompt": "words nobody may see"}} for c in calls]}}
+        if agent:
+            d.update({"agentId": agent, "isSidechain": True})
+        return (json.dumps(d) + "\n").encode("utf-8")
+
+    def lresult(call: str, status: str = "", error: bool = False, at: float = 5) -> bytes:
+        return (json.dumps({"type": "user", "timestamp": zt(at),
+                            "toolUseResult": {"status": status, "agentId": "x"} if status else "words nobody may see",
+                            "message": {"content": [{"type": "tool_result", "tool_use_id": call, "is_error": error or None,
+                                                     "content": "words nobody may see"}]}}) + "\n").encode("utf-8")
+
+    def lrow(call: str, title: str, at: float, action: str = "routed", kind: str = "general-purpose", model: Any = "sonnet",
+             effort: Any = "medium", session: str = "sess-1", stamp: bool = True, **more: Any) -> Dict[str, Any]:
+        r = {"time": _dt.datetime.fromtimestamp(T0 + at).isoformat(timespec="seconds"), "session": session, "agent_type": kind,
+             "description": title, "tool_use_id": call, "tool": "claude", "action": action, "model": model, "effort": effort,
+             "reasons": ["words nobody may see"], **more}
+        if stamp:
+            r["at"] = T0 + at
+        return r
+
+    def put_helper(folder: pathlib.Path, session: str, agent: str, call: str, title: str, body: bytes, finished: bool = True,
+                   kind: str = "general-purpose") -> pathlib.Path:
+        sub_dir = folder / session / "subagents"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        (sub_dir / f"agent-{agent}.jsonl").write_bytes(body)
+        meta = {"toolUseId": call, "description": title, "agentType": kind}
+        (sub_dir / f"agent-{agent}.meta.json").write_text(json.dumps({**meta, "finished": True} if finished else meta), encoding="utf-8")
+        return sub_dir / f"agent-{agent}.jsonl"
+
+    def put_log(project: pathlib.Path, rows_: list) -> pathlib.Path:
+        lp_ = project / CFG["hook"]["runs_log"]
+        lp_.parent.mkdir(parents=True, exist_ok=True)
+        lp_.write_bytes(("\n".join(json.dumps(x) for x in rows_) + "\n").encode("utf-8"))
+        return lp_
+
+    def board_of(project: pathlib.Path, cfg_: Dict[str, Any], session: str, folder: pathlib.Path, at: float, **kw: Any) -> Dict[str, Any]:
+        ans_ = router.live_answer(project, cfg_, session=session, folder=folder, now=T0 + at, **kw)
+        seen_live.append(ans_)
+        return ans_
+
+    lv_proj = pathlib.Path(tempfile.mkdtemp(prefix="live-project-")).resolve()
+    lv_tr = pathlib.Path(tempfile.mkdtemp(prefix="live-transcripts-")).resolve()
+    lv_cache = lv_proj / CFG["live"]["cache"]
+    all_rows = dict(CFG, live=dict(CFG["live"], max_rows=20))
+
+    # 1. before anything has happened: no row, one sentence, no figure, and nothing to ask again for
+    lv_none = board_of(lv_proj, CFG, "sess-0", lv_tr, 0)
+    router.set_routing(lv_proj, False)
+    lv_none_off = board_of(lv_proj, CFG, "sess-0", lv_tr, 0)
+    router.set_routing(lv_proj, True)
+    check(lv_none["board"]["rows"] == [] and lv_none["board"]["empty"] == "No agents yet in this chat. When Claude starts one, it shows here with its model."
+          and lv_none["ticker"] is None and lv_none["refresh_ms"] == 0 and lv_none["complete"] and not lv_none["found"]
+          and lv_none["board"]["head"] == "Live \u00b7 this chat" and lv_none["board"]["total"]["saved"] == "" and lv_none["numbers"]["tasks"] == []
+          and lv_none_off["board"]["empty"] == 'Lymbix is off in this folder, so there is nothing to show. Pick "On (agents only)" to start.'
+          and lv_none["live"] == 1 and lv_none["version"] == router.VERSION and lv_none["routing"]["value"] == "on"
+          and set(j_on) == set(lv_none["routing"]) and not lv_cache.exists(),
+          "no helper yet: no rows, the sentence for an empty board (another one while routing is off), no figure, no refresh, no cache file",
+          lv_none["board"])
+    (lv_tr / "sess-q.jsonl").write_bytes(lreply("m1", "claude-opus-5-5", (1000, 100), 0, session="sess-q"))
+    lv_quiet = board_of(lv_proj, CFG, "sess-q", lv_tr, 0)
+    check(lv_quiet["found"] and lv_quiet["complete"] and lv_quiet["board"]["empty"].startswith("No agents yet")
+          and lv_quiet["board"]["head"] == "Live \u00b7 this chat" and lv_quiet["refresh_ms"] == 0
+          and not lv_cache.exists() and files_in(lv_proj) == [],
+          "a chat in which the hook saw no helper start is not opened, and nothing is written into the folder", lv_quiet["board"])
+
+    # the chat: the main conversation is on Opus 5.5, then on Sonnet 5.5; seven helper starts in the hook's log
+    lv_cached = {"input_tokens": 1_000_000, "output_tokens": 100_000, "cache_read_input_tokens": 500_000,
+                 "cache_creation": {"ephemeral_5m_input_tokens": 200_000, "ephemeral_1h_input_tokens": 100_000}}
+    lv_main = lv_tr / "sess-1.jsonl"
+    lv_main.write_bytes(lreply("m1", "claude-opus-5-5", (1000, 100), 0, calls=["call-1"]) + lreply("m1", "claude-opus-5-5", (1000, 100), 0)
+                        + lresult("call-1", "completed", at=40)
+                        + lreply("m2", "claude-sonnet-5-5", (1000, 100), 60, calls=["call-2", "call-3", "call-6"])
+                        + lresult("call-3", error=True, at=61) + b"not json\n"
+                        + lreply("m1", "claude-opus-5-5", (1000, 100), 0))             # m1 written again far below
+    put_helper(lv_tr, "sess-1", "a1", "call-1", "Count the words",                         # one reply on two lines
+               lreply("s1", "claude-sonnet-5-5", lv_cached, 30, agent="a1") * 2)
+    lv_a2 = put_helper(lv_tr, "sess-1", "a2", "call-2", "Review the design", lreply("s2", "claude-opus-5-5", (100_000, 10_000), 90, agent="a2"),
+                finished=False)
+    put_helper(lv_tr, "sess-1", "a6", "call-6", "Write the notes", lreply("s6", "claude-sonnet-5-5", (6000, 600), 95, agent="a6"), kind="docs-writer")
+    put_helper(lv_tr, "sess-1", "a7", "call-7", "Started by nobody we know",               # r1 is written again after r2
+               lreply("r1", "claude-sonnet-5-5", (5000, 500), 96, agent="a7") + lreply("r2", "claude-sonnet-5-5", (7000, 700), 97, agent="a7")
+               + lreply("r1", "claude-sonnet-5-5", (5000, 500), 96, agent="a7"))
+    put_log(lv_proj, [
+        lrow("call-9", "Another chat", 0, session="sess-9"),
+        {**lrow("call-8", "Another tool", 0), "tool": "codex"},
+        lrow("call-1", "Count the words", 0),
+        lrow("call-2", "Review the design", 60, model="opus", effort="high", stamp=False),
+        lrow("call-3", "Never started", 60),
+        lrow("call-4", "Just asked for", 110),
+        lrow("call-5", "The caller chose", 20, action="kept (explicit)", model="haiku", effort=None),
+        lrow("call-6", "Write the notes", 60, kind="docs-writer"),
+        lrow("call-7", "Started by nobody we know", 95, kind="")])
+    lv_one = board_of(lv_proj, all_rows, "sess-1", lv_tr, 120)
+    lv_by = {t["id"]: t for t in lv_one["numbers"]["tasks"]}
+    lv_drawn = {r["id"]: r for r in lv_one["board"]["rows"]}
+    check(lv_one["found"] and lv_one["complete"] and list(lv_by) == ["call-1", "call-2", "call-3", "call-4", "call-5", "call-6", "call-7"]
+          and lv_one["numbers"]["main"] == {"model": "claude-sonnet-5-5", "effort": "high"}
+          and lv_one["board"]["head"] == "Live \u00b7 this chat \u00b7 main chat on Sonnet 5.5 (your pick)",
+          "the board lists this chat's helper starts only (not another chat's, not another tool's), under the main chat's own model",
+          (list(lv_by), lv_one["board"]["head"]))
+
+    # 2. a finished helper on Sonnet from an Opus reply: tokens exact, and the saving is the report's own arithmetic
+    days_l, _ = router.usage_by_day(router.read_usage([lv_tr]), CFG, {"a1": "call-1"})
+    ro_l = days_l[zt(0)[:10]]["routed"]
+    check(lv_by["call-1"]["status"] == "done" and lv_by["call-1"]["replies"] == 1 and lv_by["call-1"]["ran_on"] == "claude-sonnet-5-5"
+          and lv_by["call-1"]["tokens"] == {"input": 1_000_000, "output": 100_000, "cache_read": 500_000, "cache_write": 300_000, "total": 1_900_000}
+          and (lv_by["call-1"]["starter"], lv_by["call-1"]["cost_usd"], lv_by["call-1"]["baseline_usd"], lv_by["call-1"]["saved_usd"]) == ("claude-opus-5-5", 3.95, 7.9, 3.95)
+          and abs(ro_l["cost"] - 3.95) < 1e-9 and abs(ro_l["at_parent"] - 7.9) < 1e-9 and lv_by["call-1"]["why_not"] == ""
+          and lv_by["call-1"]["chosen"] == "sonnet/medium" and lv_by["call-1"]["type"] == "general-purpose"
+          and lv_drawn["call-1"] == {"id": "call-1", "mark": "\u2713", "title": "Count the words", "model": "Sonnet 5.5 \u00b7 medium",
+                                  "tokens": "1,900,000", "saved": "est. +$3.95", "tone": "good"},
+          "a finished helper on Sonnet 5.5 started from Opus 5.5: its tokens exactly, and the saving `report` would count", lv_by["call-1"])
+
+    # 3. a helper on a dearer model than the reply that started it is a loss, and reads as one
+    check(lv_by["call-2"]["status"] == "working" and (lv_by["call-2"]["starter"], lv_by["call-2"]["cost_usd"], lv_by["call-2"]["baseline_usd"], lv_by["call-2"]["saved_usd"])
+          == ("claude-sonnet-5-5", 0.6, 0.3, -0.3)
+          and lv_drawn["call-2"] == {"id": "call-2", "mark": "\u25cf", "title": "Review the design", "model": "Opus 5.5 \u00b7 high",
+                                  "tokens": "110,000", "saved": "est. -$0.30", "tone": "bad"},
+          "a helper that costs more than on the model that started it: a minus sign and the tone `bad`", lv_drawn["call-2"])
+
+    # 4. no estimate where the type may have a model of its own, or the reply that started the helper was not found
+    check((lv_by["call-6"]["why_not"], lv_by["call-6"]["baseline_usd"], lv_by["call-6"]["saved_usd"], lv_by["call-6"]["cost_usd"]) == ("type", None, None, 0.018)
+          and (lv_by["call-7"]["why_not"], lv_by["call-7"]["starter"], lv_by["call-7"]["baseline_usd"], lv_by["call-7"]["saved_usd"]) == ("no_starter", "", None, None)
+          and lv_by["call-7"]["type"] == "general-purpose" and CFG["savings_baseline"] == "claude-opus-5-5"
+          and lv_drawn["call-6"]["saved"] == lv_drawn["call-7"]["saved"] == "no estimate" and lv_drawn["call-6"]["tone"] == "plain"
+          and lv_one["numbers"]["total"] == {"tasks": 7, "working": 2, "with_estimate": 2, "tokens": 1_900_000 + 110_000 + 6_600 + 13_200,
+                                          "cost_usd": 4.55, "baseline_usd": 8.2, "saved_usd": 3.65, "change_usd": -0.3, "move": "down"},
+          "a type outside `live.count_types`, and a helper whose starter was not found, read `no estimate` and stay out of the "
+          "total: the chat's model and the config's baseline never stand in", (lv_by["call-6"], lv_by["call-7"], lv_one["numbers"]["total"]))
+
+    # 5. a refused start, a start with no record yet, and a call the hook left alone
+    check((lv_by["call-3"]["status"], lv_by["call-4"]["status"], lv_by["call-5"]["status"]) == ("did_not_start", "starting", "not_routed")
+          and (lv_drawn["call-3"]["mark"], lv_drawn["call-3"]["saved"], lv_drawn["call-3"]["tokens"]) == ("\u00d7", "did not start", "")
+          and (lv_drawn["call-4"]["mark"], lv_drawn["call-4"]["model"], lv_drawn["call-4"]["saved"]) == ("\u2026", "Sonnet \u00b7 medium", "no estimate")
+          and (lv_drawn["call-5"]["mark"], lv_drawn["call-5"]["model"], lv_drawn["call-5"]["saved"], lv_by["call-5"]["cost_usd"], lv_by["call-5"]["why_not"])
+          == ("\u2013", "Haiku", "not routed", None, "not_routed"),
+          "a refused start reads `did not start`, a fresh one is `starting`, and a call the hook left alone reads `not routed`",
+          (lv_drawn["call-3"], lv_drawn["call-4"], lv_drawn["call-5"]))
+
+    # 6. a reply written on several lines and a reply written again further down each count once
+    check(lv_by["call-1"]["replies"] == 1 and lv_by["call-7"]["replies"] == 2 and lv_by["call-7"]["tokens"]["total"] == 13_200
+          and json.loads(lv_cache.read_text(encoding="utf-8"))["sessions"]["sess-1"]["main"]["models"]
+          == {"claude-opus-5-5": {"0": {"replies": 1, "tokens": [1000, 100, 0, 0, 0]}},
+              "claude-sonnet-5-5": {"0": {"replies": 1, "tokens": [1000, 100, 0, 0, 0]}}},
+          "a reply on several lines, and a reply written again further down, each count once", lv_by["call-7"])
+
+    # 7. the total, the figure in the row, the arrow and the order: working first, then newest; four rows, then "+N earlier"
+    lv_short = board_of(lv_proj, CFG, "sess-1", lv_tr, 120)
+    check(lv_one["board"]["total"] == {"mark": "", "title": "Total \u00b7 7 agents, 2 working", "model": "2 with an estimate", "tokens": "2,029,800",
+                                    "saved": "est. +$3.65", "tone": "good", "arrow": "\u25bc", "arrow_tone": "bad"}
+          and lv_one["ticker"] == {"text": "est. +$3.65", "tone": "good", "arrow": "\u25bc", "arrow_tone": "bad", "estimate": True}
+          and lv_one["board"]["note"] == "est. = the same tokens on your main chat's model, at list prices. Not your bill."
+          and [r["id"] for r in lv_one["board"]["rows"]] == ["call-4", "call-2", "call-7", "call-6", "call-5", "call-3", "call-1"]
+          and [r["id"] for r in lv_short["board"]["rows"]] == ["call-4", "call-2", "call-7", "call-6"]
+          and lv_short["board"]["more"] == "+3 earlier (in the total)" and lv_one["board"]["more"] == "" and lv_short["board"]["total"] == lv_one["board"]["total"]
+          and lv_one["board"]["columns"] == CFG["live"]["columns"] and [c["key"] for c in CFG["live"]["columns"]] == ["title", "model", "tokens", "saved"]
+          and lv_one["numbers"]["series"] == [[int(T0 + 30), 0.0], [int(T0 + 30), 3.95], [int(T0 + 90), 3.65]]
+          and lv_one["board"]["spark"] == "\u2581\u2588\u2587" and lv_one["refresh_ms"] == 3000 and lv_short["numbers"] == lv_one["numbers"],
+          "the total is the sum over helpers with an estimate; working helpers come first, then the newest; four rows, then `+3 earlier`",
+          (lv_one["board"]["total"], [r["id"] for r in lv_one["board"]["rows"]], lv_short["board"]["more"], lv_one["numbers"]["series"]))
+
+    # 8. the working helper writes one more reply and half of another: only whole lines are taken, only new bytes read.
+    #    A finished helper whose record was written a moment ago is still read (Claude Code marks it finished before
+    #    its last replies land); once the record has been still for `settle_seconds` it is never read again.
+    kept1 = json.loads(lv_cache.read_text(encoding="utf-8"))["sessions"]["sess-1"]
+    lv_a1 = lv_tr / "sess-1" / "subagents" / "agent-a1.jsonl"
+    os.utime(lv_a1, (_time.time() - 3600, _time.time() - 3600))
+    lv_half = lreply("s4", "claude-opus-5-5", (100_000, 10_000), 150, agent="a2")
+    with lv_a2.open("ab") as fh:
+        fh.write(lreply("s3", "claude-opus-5-5", (100_000, 10_000), 140, agent="a2") + lv_half[:40])
+    lv_two = board_of(lv_proj, all_rows, "sess-1", lv_tr, 180)
+    by2 = {t["id"]: t for t in lv_two["numbers"]["tasks"]}
+    kept2 = json.loads(lv_cache.read_text(encoding="utf-8"))["sessions"]["sess-1"]
+    check(by2["call-2"]["replies"] == 2 and by2["call-2"]["saved_usd"] == -0.6 and lv_two["numbers"]["total"]["saved_usd"] == 3.35
+          and lv_two["numbers"]["total"]["change_usd"] == -0.3 and lv_two["numbers"]["series"][-1] == [int(T0 + 180), 3.35]
+          and lv_two["refresh_ms"] == 3000 and by2["call-4"]["status"] == "starting"
+          and kept2["main"]["at"] == kept1["main"]["at"] == lv_main.stat().st_size and not kept1["agents"]["a1"].get("done")
+          and kept1["agents"]["a1"]["ids"] and kept2["agents"]["a1"].get("done")
+          and kept2["agents"]["a1"]["ids"] == [] and kept2["agents"]["a2"]["at"] == lv_a2.stat().st_size - 40
+          and kept1["agents"]["a2"]["at"] < kept2["agents"]["a2"]["at"],
+          "a working helper grows between two calls; a half-written last line waits; a finished helper is not read again once its record is still; "
+          "the board asks again in 3 seconds while a helper works", (by2["call-2"], kept2["agents"]["a2"]["at"]))
+    with lv_a2.open("ab") as fh:
+        fh.write(lv_half[40:])
+    put_helper(lv_tr, "sess-1", "a2", "call-2", "Review the design", lv_a2.read_bytes(), finished=True)
+    lv_three = board_of(lv_proj, all_rows, "sess-1", lv_tr, 420)
+    by3 = {t["id"]: t for t in lv_three["numbers"]["tasks"]}
+    drawn3 = {r["id"]: r for r in lv_three["board"]["rows"]}
+    check(by3["call-2"]["replies"] == 3 and by3["call-2"]["status"] == "done" and by3["call-2"]["saved_usd"] == -0.9
+          and by3["call-4"]["status"] == "no_record" and (drawn3["call-4"]["mark"], drawn3["call-4"]["saved"]) == ("?", "no record")
+          and lv_three["numbers"]["total"]["working"] == 0 and lv_three["refresh_ms"] == 0
+          and lv_three["board"]["total"]["title"] == "Total \u00b7 7 agents",
+          "the line counts once it is whole; a start with no record after two minutes reads `no record`; with nothing working "
+          "the board does not ask again", (by3["call-2"], by3["call-4"], lv_three["refresh_ms"]))
+
+    # 9. the arrow shows which way the total last moved, and stays after an equal reading
+    lv_four = board_of(lv_proj, all_rows, "sess-1", lv_tr, 500)
+    check(lv_three["board"]["total"]["arrow"] == "\u25bc" and lv_four["board"]["total"] == lv_three["board"]["total"]
+          and lv_four["ticker"] == lv_three["ticker"] and lv_four["numbers"]["series"] == lv_three["numbers"]["series"]
+          and lv_four["numbers"]["total"]["move"] == "down" and lv_four["numbers"]["total"]["change_usd"] == -0.3,
+          "the arrow stays after an equal reading, and no point is added", lv_four["numbers"]["total"])
+
+    # 10. without the cache the same numbers come back from a full read, and the cache file is left alone
+    bytes10 = lv_cache.read_bytes()
+    lv_full = router.live_state(lv_proj, all_rows, "sess-1", folder=lv_tr, now=T0 + 500, use_cache=False)
+    lv_same = ("tasks", "working", "with_estimate", "tokens", "cost_usd", "baseline_usd", "saved_usd")
+    lv_was = os.getcwd()
+    os.chdir(lv_proj)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            code_nc = router.main(["live", "--json", "--session", "sess-1", "--projects-dir", str(lv_tr), "--no-cache"])
+        cmd_nc = json.loads(buf.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            router.main(["live", "--json", "--session", "sess-1", "--transcript", str(lv_main)])
+        cmd_tr = json.loads(buf.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            router.main(["live", "--json", "--projects-dir", str(lv_tr)])
+        cmd_js = json.loads(buf.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            code_tx = router.main(["live", "--projects-dir", str(lv_tr)])
+        cmd_tx = buf.getvalue()
+    finally:
+        os.chdir(lv_was)
+    seen_live.extend([cmd_nc, cmd_tr, cmd_js])
+    check(lv_full["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and {k: lv_full["numbers"]["total"][k] for k in lv_same} == {k: lv_four["numbers"]["total"][k] for k in lv_same}
+          and code_nc == 0 and cmd_nc["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and lv_cache.read_bytes() == bytes10,
+          "`--no-cache` gives the same numbers from a full read, and leaves the cache file alone", lv_full["numbers"]["total"])
+    check(cmd_tr["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and cmd_tr["found"] and cmd_js["session"] == "sess-1"
+          and cmd_js["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and code_tx == 0
+          and cmd_tx == "\n".join(router.live_lines(cmd_js["board"])) + "\n" and cmd_tx.splitlines()[0].startswith("Live \u00b7 this chat")
+          and len(cmd_tx.splitlines()) == 1 + 4 + 1 + 1 + 1 and "+3 earlier (in the total)" in cmd_tx,
+          "`live --transcript` reads the file it is given; without --session it takes the newest chat in the hook's log; "
+          "`live` as text is the board's own lines", cmd_tx)
+
+    # 11. a file that shrank is read again from its start, and counted again, not on top
+    sh_tr = pathlib.Path(tempfile.mkdtemp(prefix="live-shrink-")).resolve()
+    sh_proj = pathlib.Path(tempfile.mkdtemp(prefix="live-shrink-project-")).resolve()
+    (sh_tr / "sess-3.jsonl").write_bytes(lreply("m1", "claude-opus-5-5", (1000, 100), 0, calls=["call-1"], session="sess-3"))
+    lv_grow = put_helper(sh_tr, "sess-3", "b1", "call-1", "Shrinks", lreply("x1", "claude-sonnet-5-5", (100_000, 10_000), 10, agent="b1")
+                  + lreply("x2", "claude-sonnet-5-5", (100_000, 10_000), 20, agent="b1"), finished=False)
+    put_log(sh_proj, [lrow("call-1", "Shrinks", 0, session="sess-3")])
+    up1 = board_of(sh_proj, CFG, "sess-3", sh_tr, 30)
+    up2 = board_of(sh_proj, CFG, "sess-3", sh_tr, 31)
+    lv_grow.write_bytes(lreply("x9", "claude-sonnet-5-5", (50_000, 5_000), 40, agent="b1"))
+    lv_shrunk = board_of(sh_proj, CFG, "sess-3", sh_tr, 50)
+    check(up1["numbers"]["tasks"][0]["replies"] == 2 and up1["numbers"]["tasks"][0]["saved_usd"] == 0.6
+          and up1["ticker"] == {"text": "est. +$0.60", "tone": "good", "arrow": "\u25b2", "arrow_tone": "good", "estimate": True} and up2["ticker"] == up1["ticker"]
+          and lv_shrunk["numbers"]["tasks"][0]["replies"] == 1 and lv_shrunk["numbers"]["tasks"][0]["tokens"]["total"] == 55_000
+          and lv_shrunk["numbers"]["tasks"][0]["saved_usd"] == 0.15 and lv_shrunk["ticker"]["arrow"] == "\u25bc",
+          "a record file that shrank is read again from its start and counted afresh; the arrow points up after a gain", lv_shrunk["numbers"]["tasks"])
+
+    # 12. a pure loss: a helper on Opus started from a Sonnet chat
+    ls_tr = pathlib.Path(tempfile.mkdtemp(prefix="live-loss-")).resolve()
+    ls_proj = pathlib.Path(tempfile.mkdtemp(prefix="live-loss-project-")).resolve()
+    (ls_tr / "sess-2.jsonl").write_bytes(lreply("m1", "claude-sonnet-5-5", (1000, 100), 0, calls=["call-1", "call-2"], session="sess-2"))
+    put_helper(ls_tr, "sess-2", "c1", "call-1", "Review the payment change", lreply("y1", "claude-opus-5-5", (40_000, 4_000), 10, agent="c1"))
+    put_helper(ls_tr, "sess-2", "c2", "call-2", "On a model with no price", lreply("y2", "claude-unknown-9", (20_000, 2_000), 10, agent="c2"))
+    put_log(ls_proj, [lrow("call-1", "Review the payment change", 0, session="sess-2", model="opus", effort="high"),
+                        lrow("call-2", "On a model with no price", 0, session="sess-2")])
+    lv_loss = board_of(ls_proj, CFG, "sess-2", ls_tr, 30)
+    lv_lt = {t["id"]: t for t in lv_loss["numbers"]["tasks"]}
+    quiet_cfg = dict(CFG, band=dict(CFG["band"], ticker=False))
+    no_ticker = board_of(ls_proj, quiet_cfg, "sess-2", ls_tr, 30)
+    check(lv_loss["ticker"] == {"text": "est. -$0.12", "tone": "bad", "arrow": "\u25bc", "arrow_tone": "bad", "estimate": True}
+          and lv_loss["board"]["total"]["saved"] == "est. -$0.12" and lv_loss["board"]["total"]["tone"] == "bad"
+          and lv_loss["board"]["rows"][-1]["saved"] == "est. -$0.12" and lv_loss["numbers"]["total"]["move"] == "down"
+          and (lv_lt["call-2"]["why_not"], lv_lt["call-2"]["unpriced_replies"], lv_lt["call-2"]["cost_usd"], lv_lt["call-2"]["saved_usd"]) == ("no_price", 1, 0.0, None)
+          and no_ticker["ticker"] is None and no_ticker["board"]["total"] == lv_loss["board"]["total"],
+          "a loss: tone `bad`, a minus sign, the arrow down; a model with no price gets no estimate; `band.ticker` false takes the figure out of the row",
+          (lv_loss["ticker"], lv_lt["call-2"]))
+    only_typed = dict(CFG, live=dict(CFG["live"], count_types=[]))
+    lv_grey = router.live_answer(ls_proj, only_typed, session="sess-2", folder=ls_tr, now=T0 + 30, use_cache=False)
+    router.set_routing(ls_proj, False)
+    off_now = router.live_answer(ls_proj, CFG, session="sess-2", folder=ls_tr, now=T0 + 30, use_cache=False)
+    router.set_routing(ls_proj, True)
+    seen_live.extend([lv_grey, off_now])
+    check(lv_grey["ticker"] == {"text": "models picked for 2 agents", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False}
+          and (lv_grey["board"]["total"]["saved"], lv_grey["board"]["total"]["model"], lv_grey["board"]["total"]["arrow"]) == ("no estimate", "0 with an estimate", "")
+          and lv_grey["board"]["spark"] == "" and off_now["ticker"] is None and len(off_now["board"]["rows"]) == 2,
+          "helpers ran but none has an estimate: the row says how many were routed, in grey; with routing off the row shows no figure",
+          (lv_grey["ticker"], lv_grey["board"]["total"]))
+
+    # 12b. a model priced by prompt length: the board keeps its totals per price tier, so it prices every reply as
+    #      `report` does, on the model that ran and on the model that started the helper
+    tier_tr = pathlib.Path(tempfile.mkdtemp(prefix="live-tiers-")).resolve()
+    tier_proj = pathlib.Path(tempfile.mkdtemp(prefix="live-tiers-project-")).resolve()
+    (tier_tr / "sess-5.jsonl").write_bytes(lreply("m1", "claude-opus-5-5", (1000, 100), 0, calls=["call-1"], session="sess-5")
+                                           + lreply("m2", "claude-haiku-5-5", (1000, 100), 5, calls=["call-2"], session="sess-5"))
+    put_helper(tier_tr, "sess-5", "h1", "call-1", "On the small model",
+               lreply("t1", "claude-haiku-5-5", (50_000, 1_000), 10, agent="h1") + lreply("t2", "claude-haiku-5-5", (150_000, 2_000), 11, agent="h1")
+               + lreply("t3", "claude-haiku-5-5", {"input_tokens": 99_000, "output_tokens": 1_000, "cache_read_input_tokens": 2_000}, 12, agent="h1"))
+    put_helper(tier_tr, "sess-5", "h2", "call-2", "Started by the small model",
+               lreply("t4", "claude-sonnet-5-5", (50_000, 1_000), 20, agent="h2") + lreply("t5", "claude-sonnet-5-5", (150_000, 2_000), 21, agent="h2"))
+    put_log(tier_proj, [lrow("call-1", "On the small model", 0, session="sess-5", model="haiku", effort="low"),
+                        lrow("call-2", "Started by the small model", 5, session="sess-5")])
+    tiered = board_of(tier_proj, CFG, "sess-5", tier_tr, 60)
+    tt = {t["id"]: t for t in tiered["numbers"]["tasks"]}
+    days_t, _ = router.usage_by_day(router.read_usage([tier_tr]), CFG, {"h1": "call-1", "h2": "call-2"})
+    ro_t = days_t[zt(0)[:10]]["routed"]
+    kept_t = json.loads((tier_proj / CFG["live"]["cache"]).read_text(encoding="utf-8"))["sessions"]["sess-5"]["agents"]
+    check((tt["call-1"]["cost_usd"], tt["call-1"]["baseline_usd"], tt["call-1"]["saved_usd"]) == (0.1376, 1.2764, 1.1388)
+          and (tt["call-2"]["cost_usd"], tt["call-2"]["baseline_usd"], tt["call-2"]["saved_usd"]) == (0.43, 0.0855, -0.3445)
+          and abs(ro_t["cost"] - (0.1376 + 0.43)) < 1e-9 and abs(ro_t["at_parent"] - (1.2764 + 0.0855)) < 1e-9
+          and sorted(kept_t["h1"]["models"]["claude-haiku-5-5"]) == ["0", "100001"]
+          and kept_t["h1"]["models"]["claude-haiku-5-5"]["100001"]["replies"] == 2
+          and sorted(kept_t["h2"]["models"]["claude-sonnet-5-5"]) == ["0", "100001"]
+          and tiered["board"]["rows"][-1]["model"] == "Haiku 5.5 \u00b7 low",
+          "a helper on, or started from, a model priced by prompt length: each reply at its own tier, as `report` counts it",
+          (tt["call-1"], tt["call-2"], ro_t))
+
+    # 12c. a helper started by a helper is priced against the helper's own reply that started it; and a log row
+    #      written before 0.9.0 (no call id) finds its helper by its title
+    nest_tr = pathlib.Path(tempfile.mkdtemp(prefix="live-nested-")).resolve()
+    nest_proj = pathlib.Path(tempfile.mkdtemp(prefix="live-nested-project-")).resolve()
+    (nest_tr / "sess-6.jsonl").write_bytes(lreply("m1", "claude-opus-5-5", (1000, 100), 0, calls=["call-1", "call-3"], session="sess-6"))
+    put_helper(nest_tr, "sess-6", "p1", "call-1", "Starts a helper itself",
+               lreply("n1", "claude-sonnet-5-5", (10_000, 1_000), 10, agent="p1", calls=["call-2"], session="sess-6"))
+    put_helper(nest_tr, "sess-6", "k1", "call-2", "Started by a helper", lreply("n2", "claude-opus-5-5", (5_000, 500), 20, agent="k1"))
+    (nest_tr / "sess-6" / "subagents" / "agent-k1.meta.json").write_text(json.dumps(
+        {"toolUseId": "call-2", "description": "Started by a helper", "agentType": "general-purpose", "finished": True,
+         "parentAgentId": "p1"}), encoding="utf-8")
+    put_helper(nest_tr, "sess-6", "o1", "call-3", "Old line", lreply("n3", "claude-sonnet-5-5", (10_000, 1_000), 30, agent="o1"))
+    put_log(nest_proj, [lrow("call-1", "Starts a helper itself", 0, session="sess-6"),
+                        lrow("call-2", "Started by a helper", 10, session="sess-6", model="opus", effort="high"),
+                        lrow("", "Old line", 0, session="sess-6"), lrow("call-1", "Starts a helper itself", 0, session="sess-6")])
+    nested = board_of(nest_proj, CFG, "sess-6", nest_tr, 60)
+    nt = {t["id"]: t for t in nested["numbers"]["tasks"]}
+    check(list(nt) == ["call-1", "call-2", "call-3"]
+          and (nt["call-2"]["starter"], nt["call-2"]["cost_usd"], nt["call-2"]["baseline_usd"], nt["call-2"]["saved_usd"]) == ("claude-sonnet-5-5", 0.03, 0.015, -0.015)
+          and (nt["call-3"]["agent"], nt["call-3"]["status"], nt["call-3"]["starter"], nt["call-3"]["saved_usd"]) == ("o1", "done", "claude-opus-5-5", 0.03)
+          and nt["call-1"]["saved_usd"] == 0.03 and nested["numbers"]["total"]["saved_usd"] == 0.045
+          and nested["numbers"]["total"]["tasks"] == 3,
+          "a helper started by a helper is priced against that helper's reply; a log row with no call id finds its helper "
+          "by its title; the same call logged twice counts once", nt)
+
+    # 13. the small chart draws the last 16 totals at most
+    lv_many = router.live_state(ls_proj, CFG, "sess-2", folder=ls_tr, now=T0 + 30, use_cache=False)
+    lv_many["numbers"]["series"] = [[int(T0) + i, round(0.01 * (i % 9), 2)] for i in range(40)]
+    lv_chart = router.live_board(lv_many, CFG, lv_loss["routing"])["spark"]
+    check(len(lv_chart) == CFG["live"]["spark_points"] == 16 and set(lv_chart) <= set(router.SPARK_MARKS) and len(set(lv_chart)) > 1
+          and router._spark([[1, 0.0]], 16) == "" and router._spark([[1, 0.5], [2, 0.5]], 16) == router.SPARK_MARKS[0] * 2,
+          "the chart has at most 16 marks", lv_chart)
+
+    # 14. a long chat is read in pieces: until it is all read there is no task, no figure and no dollar string
+    lv_slow = dict(CFG, live=dict(CFG["live"], max_rows=20, chunk_bytes=64, max_seconds_per_call=0, cache=".claude/slow-live.json"))
+    first14 = router.live_answer(lv_proj, lv_slow, session="sess-1", folder=lv_tr, now=T0 + 500)
+    calls14, last14 = 1, first14
+    while not last14["complete"] and calls14 < 400:
+        last14 = router.live_answer(lv_proj, lv_slow, session="sess-1", folder=lv_tr, now=T0 + 500)
+        calls14 += 1
+    seen_live.extend([first14, last14])
+    check(first14["complete"] is False and first14["ticker"] is None and first14["board"]["rows"] == []
+          and first14["board"]["empty"] == "Reading this chat's records (first time only)." and first14["refresh_ms"] == CFG["live"]["reading_ms"] == 250
+          and "$" not in json.dumps({k: v for k, v in first14.items() if k != "routing"}) and first14["numbers"]["tasks"] == []
+          and 10 < calls14 < 400 and last14["complete"] and last14["numbers"]["tasks"] == lv_four["numbers"]["tasks"]
+          and {k: last14["numbers"]["total"][k] for k in lv_same} == {k: lv_four["numbers"]["total"][k] for k in lv_same}
+          and CFG["live"]["chunk_bytes"] == 8388608 and CFG["live"]["max_seconds_per_call"] == 1.5,
+          "while a long chat is still being read (in pieces, a limited time per call) there is no figure; the pieces add up to the same numbers",
+          (calls14, first14["board"], last14["numbers"]["total"]))
+
+    # 15. a hook log longer than the tail `routing` reads: rows near its start are found, and its newest chat is taken
+    lg_proj = pathlib.Path(tempfile.mkdtemp(prefix="live-long-log-")).resolve()
+    lv_filler = [lrow(f"call-f{i}", "Another chat " + "x" * 60, 1, session="sess-other") for i in range(1500)]
+    lg_log = put_log(lg_proj, [lrow("call-1", "Count the words", 0), lrow("call-2", "Review the design", 60, model="opus", effort="high")]
+                       + lv_filler + [lrow("call-6", "Write the notes", 60, kind="docs-writer")])
+    lv_lg = board_of(lg_proj, CFG, "", lv_tr, 500)
+    check(lg_log.stat().st_size > router.LOG_TAIL and router.newest_session(lg_log) == "sess-1" and lv_lg["session"] == "sess-1"
+          and [t["id"] for t in lv_lg["numbers"]["tasks"]] == ["call-1", "call-2", "call-6"]
+          and lv_lg["numbers"]["total"]["saved_usd"] == round(3.95 - 0.9, 4)
+          and router.last_routed(lg_log, "sess-1")[1] == 1 and router.newest_session(lg_proj / "none.jsonl") == "",
+          "a hook log longer than the tail the switch reads is read whole by the board, piece by piece", lv_lg["numbers"]["total"])
+
+    # 16. the chat's records were not found: nothing is shown, and the board says why
+    lv_lost = board_of(lg_proj, CFG, "sess-1", lg_proj / "nowhere", 500)
+    check(not lv_lost["found"] and lv_lost["board"]["rows"] == [] and lv_lost["ticker"] is None
+          and lv_lost["board"]["empty"] == "This chat's records were not found, so nothing can be shown yet.",
+          "records not found: the board says so and shows no figure", lv_lost["board"])
+
+    # 17. wording: every dollar string says it is an estimate; no percent; never "tokens saved"; no message text
+    def strings_in(x: Any) -> list:
+        if isinstance(x, str):
+            return [x]
+        if isinstance(x, dict):
+            return [s_ for v in x.values() for s_ in strings_in(v)]
+        return [s_ for v in x for s_ in strings_in(v)] if isinstance(x, list) else []
+
+    said17 = [s_ for a_ in seen_live for s_ in strings_in({k: v for k, v in a_.items() if k != "routing"})] + cmd_tx.splitlines()
+    shown17 = [s_ for a_ in seen_live for s_ in strings_in([a_["board"], a_["ticker"]])] + cmd_tx.splitlines()
+    sources17 = [(ROOT / "scripts" / n).read_text(encoding="utf-8") for n in ("router.py", "route_agent.py")] \
+        + [router.DEFAULT_CONFIG.read_text(encoding="utf-8")] + list(band_files.values())
+    check(len(seen_live) > 15 and any("$" in s_ for s_ in said17) and all("est." in s_ for s_ in said17 if "$" in s_)
+          and not any("%" in s_ for s_ in shown17) and not any("tokens saved" in s_.lower() for s_ in said17 + sources17)
+          and "nobody may see" not in json.dumps(seen_live) and "nobody may see" not in cmd_tx
+          and "nobody may see" not in lv_cache.read_text(encoding="utf-8")
+          and router.money(0.307) == "est. +$0.31" and router.money(-0.0384) == "est. -$0.04" and router.money(0.004) == "est. $0.00"
+          and router.money(1234.5) == "est. +$1,234.50" and router.tone_of(0.004) == "plain",
+          "every string with a dollar sign says `est.`; no percent; the words \"tokens saved\" appear nowhere; no message text is in "
+          "the answer or the cache", [s_ for s_ in said17 if "$" in s_ and "est." not in s_][:5])
+    check(router.model_label("claude-sonnet-5-5", "medium", CFG) == "Sonnet 5.5 \u00b7 medium"
+          and router.model_label("claude-haiku-4-5-20251001", None, CFG) == "Haiku 4.5" and router.model_label("sonnet", "high", CFG) == "Sonnet \u00b7 high"
+          and router.model_label("claude-fable-5-2", "", CFG) == "Fable 5.2" and router.model_label(None, "high", CFG) == ""
+          and not any(w in src for w in ("Sonnet 5", "Opus 5", "Haiku 5", "Fable 5")
+                      for src in [(ROOT / "scripts" / "router.py").read_text(encoding="utf-8").split('"""', 2)[2]]),
+          "a model's name on the board is built from its key in the price list, not written into the code")
+
+    # 18. the cache is the board's own file, holds three chats at most, is written whole, and is kept out of git
+    kept18 = json.loads(lv_cache.read_text(encoding="utf-8"))
+    with (lv_proj / CFG["hook"]["runs_log"]).open("ab") as fh:
+        fh.write(("\n".join(json.dumps(lrow(f"call-k{n}", "One more chat", 0, session=f"sess-k{n}")) for n in range(4)) + "\n").encode("utf-8"))
+    for n in range(4):
+        (lv_tr / f"sess-k{n}.jsonl").write_bytes(lreply("m1", "claude-opus-5-5", (1000, 100), 0, session=f"sess-k{n}"))
+        router.live_state(lv_proj, dict(CFG, live=dict(CFG["live"], sessions_kept=3)), f"sess-k{n}", folder=lv_tr, now=T0 + 600 + n)
+    kept18b = json.loads(lv_cache.read_text(encoding="utf-8"))
+    lv_cache.write_text("{broken", encoding="utf-8")
+    again18 = router.live_state(lv_proj, all_rows, "sess-1", folder=lv_tr, now=T0 + 700)
+    check(kept18["live"] == 1 and "sess-1" in kept18["sessions"] and sorted(kept18b["sessions"]) == ["sess-k1", "sess-k2", "sess-k3"]
+          and CFG["live"]["sessions_kept"] == 12 and again18["numbers"]["tasks"] == lv_four["numbers"]["tasks"]
+          and list(json.loads(lv_cache.read_text(encoding="utf-8"))["sessions"]) == ["sess-1"]
+          and not [f for f in lv_cache.parent.iterdir() if f.name.endswith(".tmp")],
+          "the cache keeps as many chats as the rules say (three here); a damaged cache is read past and replaced", sorted(kept18b["sessions"]))
+    if have_git:
+        lv_git = pathlib.Path(tempfile.mkdtemp(prefix="live-git-")).resolve()
+        subprocess.run(["git", "init", "-q", str(lv_git)], check=True, capture_output=True)
+        put_log(lv_git, [lrow("call-1", "Count the words", 0)])
+        router.live_state(lv_git, CFG, "sess-1", folder=lv_tr, now=T0 + 500)
+        by_board = (lv_git / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+        lv_git2 = pathlib.Path(tempfile.mkdtemp(prefix="live-git-hook-")).resolve()
+        subprocess.run(["git", "init", "-q", str(lv_git2)], check=True, capture_output=True)
+        run_hook({**evs, "cwd": str(lv_git2)})
+        by_hook = (lv_git2 / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+        cache_name = pathlib.Path(CFG["live"]["cache"]).name
+        check(cache_name == "model-router-live.json" and (lv_git / CFG["live"]["cache"]).exists() and cache_name in by_board.splitlines()
+              and all(n in by_hook.splitlines() for n in (cache_name, "model-router-runs.jsonl", "model-router-state.json")),
+              "the live board's cache joins the names kept out of git: by the hook's first log line, and by the board's first write", by_hook)
+
+    # 19. the hook: every log row carries `at` (seconds since 1970), and web-fetch helpers are left alone
+    t19 = _time.time()
+    lv_logged = [route_agent.decide({**evs, "tool_input": {**evs["tool_input"], **extra19}}, CFG, pathlib.Path("/nonexistent"), env={})
+              for extra19 in ({}, {"model": "haiku"}, {"subagent_type": "Explore"}, {"subagent_type": "web-fetch"})]
+    check(all(isinstance((x or {})["_log"]["at"], float) and abs((x or {})["_log"]["at"] - t19) < 60 for x in lv_logged)
+          and [(x or {})["_log"]["action"] for x in lv_logged] == ["routed", "kept (explicit)", "skipped (agent type)", "skipped (agent type)"]
+          and "web-fetch" in CFG["hook"]["skip_agent_types"] and "hookSpecificOutput" not in (lv_logged[3] or {}),
+          "every row of the hook's log carries `at`, and a web-fetch helper (which has a model of its own) is left alone",
+          [(x or {})["_log"] for x in lv_logged])
+
+    # 20. what a review of this code found, each as a check
+    rv_proj = pathlib.Path(tempfile.mkdtemp(prefix="live-review-")).resolve()
+    rv_tr = pathlib.Path(tempfile.mkdtemp(prefix="live-review-tr-")).resolve()
+    put_log(rv_proj, [lrow("call-d", "Own default", 10, session="sess-r", helper_default="haiku"),
+                      lrow("call-f", "Forced model", 20, session="sess-r", overridden_by=["CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1"]),
+                      lrow("call-l", "Late replies", 30, session="sess-r"),
+                      lrow("call-q", "Gone quiet", 40, session="sess-r")])
+    (rv_tr / "sess-r.jsonl").write_bytes(lreply("m1", "claude-opus-5-5", (1000, 100), 0, calls=["call-d", "call-f", "call-l", "call-q"], session="sess-r"))
+    put_helper(rv_tr, "sess-r", "rd", "call-d", "Own default", lreply("d1", "claude-sonnet-5-5", (100_000, 10_000), 15, agent="rd", session="sess-r"))
+    put_helper(rv_tr, "sess-r", "rf", "call-f", "Forced model", lreply("f1", "claude-haiku-5-5", (100_000, 10_000), 25, agent="rf", session="sess-r"))
+    rv_late = put_helper(rv_tr, "sess-r", "rl", "call-l", "Late replies", lreply("l1", "claude-sonnet-5-5", (100_000, 10_000), 35, agent="rl", session="sess-r"))
+    put_helper(rv_tr, "sess-r", "rq", "call-q", "Gone quiet", lreply("q1", "claude-sonnet-5-5", (100_000, 10_000), 45, agent="rq", session="sess-r"), finished=False)
+    rv1 = board_of(rv_proj, all_rows, "sess-r", rv_tr, 60)
+    r1 = {t["id"]: t for t in rv1["numbers"]["tasks"]}
+    cells1 = {r["id"]: r["saved"] for r in rv1["board"]["rows"]}
+    check(r1["call-d"]["why_not"] == "own_default" and r1["call-d"]["saved_usd"] is None and cells1["call-d"] == "no estimate"
+          and r1["call-f"]["why_not"] == "overridden" and r1["call-f"]["saved_usd"] is None and cells1["call-f"] == "no estimate"
+          and r1["call-l"]["why_not"] == "" and rv1["numbers"]["total"]["with_estimate"] == 2,
+          "a helper with a default model of its own, or one a setting forced onto another model, gets no estimate",
+          {k: (v["why_not"], v["saved_usd"]) for k, v in r1.items()})
+    os.environ["CLAUDE_CODE_SUBAGENT_MODEL"] = "haiku"
+    try:
+        rv_env = router.live_state(rv_proj, all_rows, "sess-r", folder=rv_tr, now=T0 + 60, use_cache=False)
+        logged = route_agent.decide({"tool_name": "Agent", "session_id": "s", "tool_input": {"description": "Fix a typo", "prompt": "Fix the typo.", "subagent_type": "general-purpose"}}, CFG, rv_proj)
+    finally:
+        os.environ.pop("CLAUDE_CODE_SUBAGENT_MODEL", None)
+    unset = route_agent.decide({"tool_name": "Agent", "session_id": "s", "tool_input": {"description": "Fix a typo", "prompt": "Fix the typo.", "subagent_type": "general-purpose"}}, CFG, rv_proj)
+    check(all(t["why_not"] == "own_default" for t in rv_env["numbers"]["tasks"] if t["id"] in ("call-l", "call-q"))
+          and logged["_log"]["helper_default"] == "haiku" and "helper_default" not in unset["_log"],
+          "with the helpers' own default model set on the machine, older rows get no estimate either, and the hook logs it", logged["_log"])
+    with rv_late.open("ab") as fh:            # the last reply lands after Claude Code marked the helper finished
+        fh.write(lreply("l2", "claude-sonnet-5-5", (300_000, 30_000), 36, agent="rl", session="sess-r"))
+    rv2 = board_of(rv_proj, all_rows, "sess-r", rv_tr, 61)
+    r2 = {t["id"]: t for t in rv2["numbers"]["tasks"]}
+    fresh2 = {t["id"]: t for t in router.live_state(rv_proj, all_rows, "sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["numbers"]["tasks"]}
+    check(r1["call-l"]["replies"] == 1 and r2["call-l"]["replies"] == 2 and r2["call-l"]["tokens"]["total"] == 440_000
+          and r2["call-l"]["saved_usd"] == fresh2["call-l"]["saved_usd"] and r2["call-l"]["saved_usd"] > r1["call-l"]["saved_usd"],
+          "a reply that reaches the record after the helper was marked finished is still counted (cached equals fresh)",
+          (r1["call-l"]["saved_usd"], r2["call-l"]["saved_usd"], fresh2["call-l"]["saved_usd"]))
+    rv3 = board_of(rv_proj, all_rows, "sess-r", rv_tr, 60 + CFG["live"]["quiet_seconds"])
+    r3 = {t["id"]: t for t in rv3["numbers"]["tasks"]}
+    check(r1["call-q"]["status"] == "working" and rv1["refresh_ms"] == 3000 and r3["call-q"]["status"] == "stopped" and rv3["refresh_ms"] == 0
+          and rv3["numbers"]["total"]["working"] == 0,
+          "a working helper that has been silent for `quiet_seconds` reads stopped, and the board stops asking", (r3["call-q"]["status"], rv3["refresh_ms"]))
+
+    # the row as one small status line (the default way to show it): the router words it, figure and all
+    up = {"text": "est. +$0.31", "tone": "good", "arrow": "\u25b2", "arrow_tone": "good"}
+    ra = router.routing_answer(router.routing_state(rv_proj, env=quiet), CFG)
+    D = "\u00b7"
+    check(router.status_line(True, None) == f"\u25cf Auto model: On {D} agents only {D} /routing"
+          and router.status_line(False, None) == f"\u25cb Auto model: Off {D} /routing"
+          and router.status_line(True, up) == f"\u25cf Auto model: On {D} est. +$0.31 \u25b2 {D} /routing"
+          and ra["line"] == f"\u25cf Auto model: On {D} agents only {D} /routing" and ra["band"] == "line" and ra["words"]["close"] == "Close"
+          and "/routing close" in ra["words"]["usage"] and rv1["line"].startswith(f"\u25cf Auto model: On {D} ") and " est. " in rv1["line"] and rv1["line"].endswith(f" {D} /routing"),
+          "the row as one status line: the router's words, with the figure when there is one, and the word that opens the rest", (ra["line"], rv1["line"]))
+
+    # the status line, every shape the owner named, and the pulse
+    cnt9 = {"text": "models picked for 9 agents", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False}
+    cnt1 = {"text": "model picked for 1 agent", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False}
+    up42 = {"text": "est. +$0.42", "tone": "good", "arrow": "\u25b2", "arrow_tone": "good", "estimate": True}
+    sl = router.status_line
+    check(sl(True, cnt9) == f"\u25cf Auto model: On {D} models picked for 9 agents {D} /routing"
+          and sl(True, cnt1) == f"\u25cf Auto model: On {D} model picked for 1 agent {D} /routing"
+          and sl(True, up42) == f"\u25cf Auto model: On {D} est. +$0.42 \u25b2 {D} /routing"
+          and sl(True, up42, 2) == f"\u25cf Auto model: On {D} 2 agents working {D} est. +$0.42 \u25b2 {D} /routing"
+          and sl(True, up42, 1) == f"\u25cf Auto model: On {D} 1 agent working {D} est. +$0.42 \u25b2 {D} /routing"
+          and sl(True, cnt9, 2) == f"\u25cf Auto model: On {D} 2 agents working {D} /routing"
+          and sl(True, up42, 2, "\u25cb") == f"\u25cb Auto model: On {D} 2 agents working {D} est. +$0.42 \u25b2 {D} /routing"
+          and sl(False, up42, 2) == f"\u25cb Auto model: Off {D} /routing"
+          and router.ON_LABEL == "On (agents only)",
+          "the status line: every shape, singular forms, the count left out while agents work, off has no working part and no figure")
+    one_st = {"complete": True, "found": True, "numbers": {"total": {"with_estimate": 0, "saved_usd": 0, "move": "flat"},
+                                                            "tasks": [{"status": "done"}]}}
+    rt_on = {"on": True, "can_switch": True}
+    one_tk = router.live_ticker(one_st, CFG, rt_on)
+    check(one_tk["text"] == "model picked for 1 agent" and router.live_ticker(dict(one_st, complete=False), CFG, rt_on) is None
+          and router.live_ticker(one_st, CFG, {"on": True, "can_switch": False}) is None,
+          "the ticker's no-estimate text is singular for one agent; no figure while records are read or when it cannot switch", one_tk)
+
+    check(lv_one["line"] == f"\u25cf Auto model: On {D} 2 agents working {D} est. +$3.65 \u25bc {D} /routing",
+          "a live answer with two agents working and an estimate: the steady line", lv_one["line"])
+    pu_ref = board_of(lv_proj, CFG, "sess-1", lv_tr, 120)
+    pu = pu_ref["pulse"]
+    IDLE, WORK, DOTOFF = router.IDLE_MARKS, router.WORK_MARKS, "\u25cb"
+    work_line = lambda m: pu_ref["line"].replace("\u25cf", m, 1)
+    check(IDLE == ("\u25cf", "\u25c9", "\u25cb", "\u25c9") and WORK == ("\u25d0", "\u25d3", "\u25d1", "\u25d2")
+          and pu_ref["line"].startswith(f"\u25cf Auto model: On {D} 1 agent working {D} est. ")
+          and pu == {"lines": [work_line(m) for m in WORK], "ms": 300, "for_ms": 9000} and len(pu["lines"]) == 4
+          and pu_ref["refresh_ms"] == 3000,
+          "agents working: the steady line with the filled dot, and a pulse of four lines (turning circle), 300 ms, 9000 ms", pu)
+    off_line = f"{DOTOFF} Auto model: Off {D} /routing"
+    quiet9 = {"lines": [], "ms": 0, "for_ms": 0}
+    router.set_routing(lv_proj, False)
+    pu_off = board_of(lv_proj, CFG, "sess-1", lv_tr, 120)
+    router.set_routing(lv_proj, True)
+    pu_no_beat = board_of(lv_proj, dict(CFG, band=dict(CFG["band"], pulse=False)), "sess-1", lv_tr, 120)
+    pu_no_tick = board_of(lv_proj, dict(CFG, band=dict(CFG["band"], ticker=False)), "sess-1", lv_tr, 120)
+    pu_idle = board_of(lv_proj, all_rows, "sess-1", lv_tr, 420)
+    agents_only = lambda m: f"{m} Auto model: On {D} agents only {D} /routing"
+    check(pu_off["pulse"] == quiet9 and pu_off["line"] == off_line
+          and pu_no_beat["pulse"] == quiet9 and pu_no_beat["line"] == pu_ref["line"]
+          and pu_no_tick["pulse"] == {"lines": [agents_only(m) for m in IDLE], "ms": 700, "for_ms": 0}
+          and pu_no_tick["line"] == agents_only("\u25cf")
+          and lv_none["pulse"] == {"lines": [agents_only(m) for m in IDLE], "ms": 700, "for_ms": 0},
+          "no motion while routing is off or `band.pulse` is false; with no figure, or no agent yet, the calm dot (4 marks, 700 ms, no limit)",
+          (pu_off["pulse"], pu_no_beat["pulse"], pu_no_tick["pulse"], lv_none["pulse"]))
+    idle_cfg_line = lambda m: pu_idle["line"].replace("\u25cf", m, 1)
+    check(pu_idle["pulse"] == {"lines": [idle_cfg_line(m) for m in IDLE], "ms": 700, "for_ms": 0} and "working" not in pu_idle["line"]
+          and lv_grey["pulse"]["ms"] == 700 and lv_grey["pulse"]["for_ms"] == 0 and len(lv_grey["pulse"]["lines"]) == 4
+          and lv_grey["pulse"]["lines"][2].startswith(DOTOFF + " Auto model: On") and "models picked for 2 agents" in lv_grey["pulse"]["lines"][0],
+          "with an estimate and nothing working, or only a count: the calm dot over the current line", (pu_idle["pulse"], lv_grey["pulse"]))
+    odd_rules = [dict(CFG, band=dict(CFG["band"], pulse="no")), dict(CFG, band=dict(CFG["band"], pulse=0)),
+                 dict(CFG, live=dict(CFG["live"], pulse_ms="fast")), dict(CFG, live=dict(CFG["live"], pulse_ms=True)),
+                 dict(CFG, live=dict(CFG["live"], pulse_ms=0)), dict(CFG, band="x", live=[1])]
+    odd_out = [board_of(lv_proj, c_, "sess-1", lv_tr, 120)["pulse"] for c_ in odd_rules]
+    odd_idle = [board_of(lv_proj, c_, "sess-1", lv_tr, 420)["pulse"] for c_ in
+                [dict(CFG, live=dict(CFG["live"], idle_pulse_ms=v)) for v in ("slow", True, 0, -5, None)]]
+    check(all(o == pu for o in odd_out) and all(o == pu_idle["pulse"] for o in odd_idle)
+          and router.pulse_rules(dict(CFG, live=dict(CFG["live"], pulse_ms=250, idle_pulse_ms=900))) == (250, 900, True)
+          and board_of(lv_proj, dict(CFG, live=dict(CFG["live"], pulse_ms=250, tick_seconds=2)), "sess-1", lv_tr, 120)["pulse"]["for_ms"] == 6000
+          and board_of(lv_proj, dict(CFG, live=dict(CFG["live"], idle_pulse_ms=900)), "sess-1", lv_tr, 420)["pulse"]["ms"] == 900
+          and CFG["band"]["pulse"] is True and CFG["live"]["pulse_ms"] == 300 and CFG["live"]["idle_pulse_ms"] == 700,
+          "a rule of the wrong kind in someone's file gives the shipped one; the beats and the limit follow the rules; shipped: on, 300 ms working, 700 ms idle", (odd_out, odd_idle))
+
+    forced = {"overridden_by": ["CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1: makes subagents ignore the model they are given"]}
+    effort_only = {"overridden_by": ["CLAUDE_CODE_EFFORT_LEVEL=high: overrides every other effort setting"]}
+    check(router.choice_decided({}, {}) and router.choice_decided(effort_only, {}) and not router.choice_decided(forced, {})
+          and not router.choice_decided({"helper_default": "haiku"}, {}) and not router.choice_decided({}, {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}),
+          "the shared report leaves out helpers whose model the router's choice did not decide; an effort override alone does not count")
+
+    odd = dict(CFG, prices_long={"claude-haiku-5-5": {"over": "100k"}})
+    far = dict(CFG, prices_long={"claude-haiku-5-5": {"over": 200000}})
+    nul = dict(CFG, prices_long={"claude-haiku-5-5": {"over": None, "price": [0.5, 2.5]}})
+    big = {"input_tokens": 150_000, "output_tokens": 1000}
+    check(router.price_tiers(odd) == [100000] and router.cost_of("claude-haiku-5-5", big, odd) == router.cost_of("claude-haiku-5-5", big, CFG)
+          and router.price_tiers(far) == [200000] and router.price_at("claude-haiku-5-5", 150_000, far) == CFG["prices"]["claude-haiku-5-5"]
+          and router.price_at("claude-haiku-5-5", 250_000, far) == [0.5, 2.5, 0.05]
+          and router.price_tiers(nul) == [100000] and router.price_at("claude-haiku-5-5", 50_000, nul) == CFG["prices"]["claude-haiku-5-5"]
+          and router.price_tiers(dict(CFG, prices_long="none")) == [] and router.long_row("claude-opus-5-5", CFG) is None,
+          "a long-prompt price with a field of the wrong kind keeps the shipped field: nothing raises and no figure moves silently")
+
+    bad_cols = [dict(CFG, live=dict(CFG["live"], columns=c)) for c in ([{"key": "title"}], [{"key": "title", "width": None}], [1], [])]
+    drawn = [router.live_lines(router.live_answer(rv_proj, c, session="sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["board"]) for c in bad_cols]
+    check(all(router.live_rules(c)["columns"] == CFG["live"]["columns"] for c in bad_cols) and all(len(d) >= 4 for d in drawn)
+          and router.band_rules({"band": "never"}) == {} and router.routing_state(rv_proj, env=quiet)["band"] == "line",
+          "columns that cannot be drawn, or a `band` of the wrong kind, in someone's rules file: the shipped ones stand and nothing raises")
+
+    out_dir = pathlib.Path(tempfile.mkdtemp(prefix="live-outside-")).resolve()
+    (out_dir / "other.jsonl").write_bytes(lreply("o1", "claude-secret-model-9", (1000, 100), 0, session="other"))
+    put_log(out_dir, [lrow("call-o", "Outside", 5, session=str(out_dir / "other")), lrow("call-o2", "Outside", 6, session="../other")])
+    esc = router.live_state(out_dir, CFG, str(out_dir / "other"), folder=rv_tr, now=T0 + 10, use_cache=False)
+    esc2 = router.live_state(out_dir, CFG, "../" + out_dir.name + "/other", folder=rv_tr, now=T0 + 10, use_cache=False)
+    check(not esc["found"] and esc["session"] == "" and esc["numbers"]["main"]["model"] is None and not esc2["found"] and esc2["session"] == ""
+          and router.newest_session(out_dir / CFG["hook"]["runs_log"]) == "",
+          "a session id that is not a plain id (a path, `..`) is never joined to a path: nothing is opened", (esc["session"], esc["found"]))
+
+    rv_cache = rv_proj / CFG["live"]["cache"]
+    good = json.loads(rv_cache.read_text(encoding="utf-8"))
+    good["sessions"]["sess-r"]["main"]["at"] = "soon"
+    rv_cache.write_text(json.dumps(good), encoding="utf-8")
+    healed = router.live_state(rv_proj, all_rows, "sess-r", folder=rv_tr, now=T0 + 61)
+    good["sessions"]["sess-r"]["series"] = ["x"]
+    rv_cache.write_text(json.dumps(good), encoding="utf-8")
+    healed2 = router.live_state(rv_proj, all_rows, "sess-r", folder=rv_tr, now=T0 + 61)
+    check({t["id"]: t["saved_usd"] for t in healed["numbers"]["tasks"]} == {k: v["saved_usd"] for k, v in fresh2.items()}
+          and healed2["complete"] and isinstance(json.loads(rv_cache.read_text(encoding="utf-8"))["sessions"]["sess-r"]["main"]["at"], int),
+          "a kept file with a wrong value inside is dropped and the chat is read afresh, once")
+
+    # the join between the two halves: every field the row's module declares for the router's two answers
+    # (types/index.d.ts) is a field the router really prints, so a renamed field fails here and not on a screen
+    decl = (ROOT / "types" / "index.d.ts").read_text(encoding="utf-8")
+
+    def declared(type_name: str) -> set:
+        """The fields a type of the module's contract must have (the ones written without `?`)."""
+        many = re.search(r"^export type " + type_name + r" = \{\n(.*?)^\}", decl, re.S | re.M)
+        if many:
+            return {n for n, q in re.findall(r"^  (\w+)(\??):", many.group(1), re.M) if not q}
+        one = re.search(r"^export type " + type_name + r" = \{(.*)\}\s*$", decl, re.M)
+        return {n for n, q in re.findall(r"(\w+)(\??):", one.group(1)) if not q} if one else set()
+
+    with_rows = [x for x in seen_live if x["board"]["rows"] and x["ticker"]]
+    full = with_rows[-1] if with_rows else {"routing": {"words": {}}, "board": {"rows": [{}], "columns": [{}], "total": {}}, "ticker": {}}
+    lines_ = full["board"]["rows"] + [full["board"]["total"]]
+    gaps = {"Routing": declared("Routing") - set(full["routing"]), "Words": declared("Words") - set(full["routing"]["words"]),
+            "Live": declared("Live") - set(full), "Board": declared("Board") - set(full["board"]),
+            "Ticker": declared("Ticker") - set(full["ticker"]),
+            "Line": set().union(*[declared("Line") - set(x) for x in lines_]),
+            "Column": set().union(*[declared("Column") - set(c) for c in full["board"]["columns"]])}
+    pulse_decl = set(re.findall(r"(\w+)\??:", (re.search(r"^export type Pulse = \{(.*)\}\s*$", decl, re.M) or [None, ""])[1]))
+    gaps["Pulse"] = pulse_decl - set(full["pulse"])
+    gaps["PulseIsOptionalOnLive"] = set() if re.search(r"^export type Live = \{[^\n]*\bpulse\?: Pulse", decl, re.M) else {"pulse"}
+    sizes = {k: len(declared(k)) for k in gaps}
+    sizes["Pulse"], sizes["PulseIsOptionalOnLive"] = len(pulse_decl), 1
+    check(bool(with_rows) and all(sizes.values()) and sizes["Routing"] >= 15 and not any(gaps.values()),
+          "every field the row's module declares for the router's answers is one the router prints (routing, words, "
+          "live, board, line, column, figure)", {"missing": {k: sorted(v) for k, v in gaps.items() if v}, "declared": sizes})
 
     with contextlib.redirect_stdout(io.StringIO()) as buf:
         code = router.main(["status"])
-    check(code in (0, 1) and buf.getvalue().startswith("model-effort-router " + router.VERSION), "the status command prints the screen")
+    check(code in (0, 1) and buf.getvalue().startswith("Lymbix " + router.VERSION), "the status command prints the screen")
 
     print(f"\n{failures} failed")
     return 1 if failures else 0

@@ -1,4 +1,4 @@
-## Model and effort for workers and sub-agents (model-effort-router)
+## Model and effort for workers and sub-agents (Lymbix)
 
 Before you start a sub-agent or a separate worker on a task, or when I ask which model or effort a task needs, run
 `{python} "{router}" score --tool {tool} --text "<the task in a few sentences>"`

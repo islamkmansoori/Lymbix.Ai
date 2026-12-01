@@ -1,4 +1,4 @@
-# Model and effort for subagents (model-effort-router)
+# Model and effort for subagents (Lymbix)
 
 Written by `router.py link`. `link --remove` deletes this file.
 

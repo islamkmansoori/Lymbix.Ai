@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""model-effort-router: score a task and choose the Claude model and effort a worker should run it on.
+"""Lymbix (model-effort-router): score a task and choose the Claude model and effort a worker should run it on.
 
     python3 router.py init                                   # write .claude/model-router.json to edit
     python3 router.py score TASK.md [TASK2.md ...]           # a task file (story, packet, issue saved as markdown)
@@ -12,6 +12,10 @@
     python3 router.py cause out.txt                          # whose failure was it: worker, environment or task?
     python3 router.py check-env                              # settings that would override the choice
     python3 router.py audit                                  # what the hook did: routed, kept, skipped
+    python3 router.py routing                                # is routing on in this folder; `routing off`, `routing on`
+    python3 router.py routing --explain                      # what routing does here, in three short lines
+    python3 router.py live                                   # this chat's agents, the model and tokens of each, and
+                                                             # the estimated saving so far (list prices, not a bill)
     python3 router.py budget                                 # spend against your daily, weekly, monthly limits
     python3 router.py record TASK.md --ran sonnet/high --first-try pass
     python3 router.py summary                                # the outcome log, with suggested point changes
@@ -58,16 +62,36 @@ PROJECT_CONFIG = pathlib.Path(".claude") / "model-router.json"
 # writes its switch here, so a project's shared rules file is never changed by one person's choice.
 LOCAL_CONFIG = pathlib.Path(".claude") / "model-router.local.json"
 PROJECT_SETTINGS = pathlib.Path(".claude") / "settings.json"   # Claude Code's own project settings
-PLUGIN_ID = "model-effort-router@model-effort-router"
+PLUGIN_ID = "lymbix-ai@lymbix-ai"
+# The plugin's id before the project was renamed (30 November 2026). The catalog carries a rename map
+# (.claude-plugin/marketplace.json, "renames"), which Claude Code follows the next time it refreshes the marketplace:
+# an old install then becomes `lymbix-ai@model-effort-router`, the new plugin under the name its marketplace was added
+# with. So the plugin is recognised by its name under any marketplace, and `status` and `link` say when an install
+# has not moved yet, and when two installs are on at once (every subagent would be routed twice).
+OLD_PLUGIN_ID = "model-effort-router@model-effort-router"
+OLD_MARKETPLACE = "model-effort-router"
+PLUGIN_NAME = "lymbix-ai"
+
+
+def plugin_ids(plugins: Any, on_only: bool = True) -> List[str]:
+    """The ids under which the plugin (by its present name) is listed in a Claude Code `enabledPlugins` map or an
+    installed-plugins map, whatever its marketplace is called; with `on_only`, only those switched on."""
+    if not isinstance(plugins, dict):
+        return []
+    return sorted(k for k, v in plugins.items()
+                  if isinstance(k, str) and k.split("@", 1)[0] == PLUGIN_NAME and (v is True or not on_only))
 # `share` puts a copy of the router into a project, so that everyone who opens the project is routed with nothing
 # to install: these files, and one hook in the project's .claude/settings.json that runs the copy.
 SHARED_DIR = pathlib.Path(".claude") / "model-effort-router"
 SHARED_FILES = ["scripts/router.py", "scripts/route_agent.py", "config/default.json", "LICENSE"]
 SHARED_MARK = ".claude/model-effort-router/scripts/route_agent.py"
-MARKETPLACE = "model-effort-router"
+MARKETPLACE = "lymbix-ai"
 NEEDS_PYTHON = "import sys; sys.exit(sys.version_info < (3, 9))"
-NO_PYTHON = ("model-effort-router: Python 3.9 or later was not found on this machine, so subagents are not being "
-             "routed. Install Python (python.org) and start a new session.")
+# The part of the message that did not change when the project was renamed: `share` finds its own session-start
+# hook by it, so the hook that 0.8.0 to 0.11.0 wrote ("model-effort-router: ...") is still recognised.
+NO_PYTHON_TAIL = ("Python 3.9 or later was not found on this machine, so subagents are not being "
+                  "routed. Install Python (python.org) and start a new session.")
+NO_PYTHON = "Lymbix: " + NO_PYTHON_TAIL
 
 
 def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, str]:
@@ -90,7 +114,7 @@ def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, 
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -107,6 +131,14 @@ OVERRIDES = {
     "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "makes subagents ignore the model they are given",
     "ANTHROPIC_MODEL": "sets a separate session's model when it is started without --model",
 }
+
+# With this set, a helper that nothing routes runs on that model, not on the chat's (Claude Code docs, sub-agents,
+# "Choose a model", Nov 2026). The hook logs its value, and the live board then gives such a helper no estimate:
+# the chat's model would be the wrong thing to compare with.
+HELPER_DEFAULT_ENV = "CLAUDE_CODE_SUBAGENT_MODEL"
+MODEL_FORCE_ENV = "CLAUDE_CODE_SUBAGENT_MODEL_FORCE"     # with this set a helper ignores the model it is given
+# A session id, a helper id: letters, digits, "-" and "_". Anything else is never joined to a path.
+SAFE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 LOG_COLUMNS = ["Date", "Task", "Score", "Critical", "Risk", "Signals", "Chosen", "Ran", "First try",
                "Worker retries", "Other failures", "Review findings", "Rework", "Note"]
@@ -655,6 +687,15 @@ def write_choice(path: pathlib.Path, r: Dict[str, Any]) -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def choice_decided(row: Dict[str, Any], env: Optional[Dict[str, str]] = None) -> bool:
+    """Whether the router's choice is what decided this helper's model, so that the chat's model is the right thing
+    to compare with: not when helpers have a default model of their own on this machine (logged in the row, or set
+    now for a row written before the hook logged it), and not when a setting made the helper ignore its model."""
+    env = dict(os.environ) if env is None else env
+    forced = any(str(x).startswith(MODEL_FORCE_ENV) for x in (row.get("overridden_by") or []))
+    return not (forced or row.get("helper_default") or env.get(HELPER_DEFAULT_ENV))
+
+
 def check_env(env: Optional[Dict[str, str]] = None) -> List[str]:
     env = dict(os.environ) if env is None else env
     return [f"{k}={env[k]}: {why}" for k, why in OVERRIDES.items() if env.get(k)]
@@ -779,21 +820,112 @@ def summary(rows: List[Dict[str, str]], cfg: Optional[Dict[str, Any]] = None) ->
 
 # ---- savings: what model choice saved, from Claude Code's own usage records ------------------------------------
 
-def price_of(model: str, prices: Dict[str, Any]) -> Optional[List[float]]:
+def price_key(model: str, prices: Dict[str, Any]) -> Optional[str]:
+    """The key of the price list a model id falls under: the longest key it starts with."""
     keys = sorted((k for k in prices if not k.startswith("_") and model.startswith(k)), key=len, reverse=True)
-    return prices[keys[0]] if keys else None
+    return keys[0] if keys else None
+
+
+def price_of(model: str, prices: Dict[str, Any]) -> Optional[List[float]]:
+    key = price_key(model, prices)
+    return prices[key] if key else None
+
+
+def usage_kinds(u: Dict[str, Any]) -> List[int]:
+    """One reply's tokens by kind, split the way they are priced: input, output, cache read, 5-minute cache write,
+    1-hour cache write."""
+    cc = u.get("cache_creation") or {}
+    w5, w1 = cc.get("ephemeral_5m_input_tokens"), cc.get("ephemeral_1h_input_tokens")
+    if w5 is None and w1 is None:
+        w5, w1 = u.get("cache_creation_input_tokens") or 0, 0
+    return [int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+            int(u.get("cache_read_input_tokens") or 0), int(w5 or 0), int(w1 or 0)]
+
+
+def kinds_usage(k: List[int]) -> Dict[str, Any]:
+    """Tokens by kind, back in the shape usage_cost reads. A price is linear, so the sum of several replies of one
+    model and one price tier can be priced in one go."""
+    return {"input_tokens": k[0], "output_tokens": k[1], "cache_read_input_tokens": k[2],
+            "cache_creation": {"ephemeral_5m_input_tokens": k[3], "ephemeral_1h_input_tokens": k[4]}}
 
 
 def usage_cost(u: Dict[str, Any], price: List[float]) -> float:
     """Dollars for one reply's usage at a [input, output, cache read] price per million tokens."""
     pin, pout, pread = price
-    cc = u.get("cache_creation") or {}
-    w5 = cc.get("ephemeral_5m_input_tokens")
-    w1 = cc.get("ephemeral_1h_input_tokens")
-    if w5 is None and w1 is None:
-        w5, w1 = u.get("cache_creation_input_tokens") or 0, 0
-    return ((u.get("input_tokens") or 0) * pin + (u.get("output_tokens") or 0) * pout
-            + (u.get("cache_read_input_tokens") or 0) * pread + (w5 or 0) * pin * 1.25 + (w1 or 0) * pin * 2.0) / 1e6
+    k = usage_kinds(u)
+    return (k[0] * pin + k[1] * pout + k[2] * pread + k[3] * pin * 1.25 + k[4] * pin * 2.0) / 1e6
+
+
+def prompt_size(u: Dict[str, Any]) -> int:
+    """The prompt tokens of one reply: input, cache read and cache write. `prices_long` goes by this."""
+    k = usage_kinds(u)
+    return k[0] + k[2] + k[3] + k[4]
+
+
+_SHIPPED_LONG: List[Dict[str, Any]] = []   # the shipped `prices_long` section, read once
+
+
+def long_row(key: str, cfg: Dict[str, Any]) -> Optional[Tuple[int, List[float]]]:
+    """A model's long-prompt price when it can be used: (the prompt size it starts above, its [input, output, cache
+    read] row). `over` has to be a number of tokens, 0 or more, and `price` three numbers; a field of another kind in
+    someone's rules file is passed over and the shipped one stands for that field, so a slip there can neither stop
+    the hook nor change a figure. None when the model has no such price."""
+    def number(x: Any) -> bool:
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+    if not _SHIPPED_LONG:
+        try:
+            shipped = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8")).get("prices_long")
+        except (OSError, ValueError, AttributeError):
+            shipped = None
+        _SHIPPED_LONG.append(shipped if isinstance(shipped, dict) else {})
+    own = cfg.get("prices_long")
+    row = own.get(key) if isinstance(own, dict) else None
+    if row is None:
+        return None
+    got: Dict[str, Any] = {}
+    for src in (_SHIPPED_LONG[0].get(key), row):
+        if not isinstance(src, dict):
+            continue
+        if number(src.get("over")) and src["over"] >= 0:
+            got["over"] = int(src["over"])
+        price = src.get("price")
+        if isinstance(price, list) and len(price) == 3 and all(number(x) for x in price):
+            got["price"] = [float(x) for x in price]
+    return (got["over"], got["price"]) if "over" in got and "price" in got else None
+
+
+def price_tiers(cfg: Dict[str, Any]) -> List[int]:
+    """The prompt sizes above which some model pays another price (`prices_long`), smallest first."""
+    own = cfg.get("prices_long")
+    rows = [long_row(k, cfg) for k in (own if isinstance(own, dict) else {}) if not str(k).startswith("_")]
+    return sorted({r[0] for r in rows if r})
+
+
+def tier_of(size: int, tiers: List[int]) -> str:
+    """The price tier a reply with a prompt of `size` tokens falls in, as a prompt size that stands for the whole
+    tier: "0", or one token over the largest limit the reply is above. Totals kept per tier can be priced later
+    on any model, because every reply of a tier is on the same side of every model's limit."""
+    over = [t for t in tiers if size > t]
+    return str(over[-1] + 1) if over else "0"
+
+
+def price_at(model: str, size: int, cfg: Dict[str, Any]) -> Optional[List[float]]:
+    """The price row a reply with a prompt of `size` tokens pays on `model`: its row in `prices`, or its row in
+    `prices_long` when the model has one and the prompt is above its limit. None when the model has no price."""
+    key = price_key(model, cfg["prices"])
+    if key is None:
+        return None
+    long = long_row(key, cfg)
+    if long is not None and size > long[0]:
+        return list(long[1])
+    return cfg["prices"][key]
+
+
+def cost_of(model: str, usage: Dict[str, Any], cfg: Dict[str, Any]) -> Optional[float]:
+    """Dollars for one reply on `model` at list prices, with the long-prompt price where the reply's own prompt is
+    above the model's limit. None when the model has no price: such a reply is counted, never guessed."""
+    price = price_at(model, prompt_size(usage), cfg)
+    return None if price is None else usage_cost(usage, price)
 
 
 def read_usage(folders: List[pathlib.Path], since: str = "", until: str = "", mentions: str = "",
@@ -864,18 +996,18 @@ def savings(records: List[Dict[str, Any]], cfg: Dict[str, Any], baseline: Option
     rows: Dict[Tuple[str, str], Dict[str, Any]] = {}
     unpriced: Dict[str, int] = {}
     for r in records:
-        p = price_of(r["model"], prices)
-        if p is None:
+        u = r["usage"]
+        cost = cost_of(r["model"], u, cfg)
+        if cost is None:
             unpriced[r["model"]] = unpriced.get(r["model"], 0) + 1
             continue
         who = "subagents" if r["subagent"] else "main sessions"
         row = rows.setdefault((who, r["model"]), {"replies": 0, "tokens": 0, "cost": 0.0, "at_baseline": 0.0})
-        u = r["usage"]
         row["replies"] += 1
         row["tokens"] += sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
                                                             "cache_creation_input_tokens"))
-        row["cost"] += usage_cost(u, p)
-        row["at_baseline"] += usage_cost(u, bp)
+        row["cost"] += cost
+        row["at_baseline"] += cost_of(base, u, cfg) or 0.0
     out: Dict[str, Any] = {"baseline": base, "replies": len(records), "sessions": len({r["session"] for r in records}),
                            "days": [min((r["day"] for r in records), default=""), max((r["day"] for r in records), default="")],
                            "rows": [{"who": k[0], "model": k[1], **v} for k, v in sorted(rows.items())], "unpriced": unpriced}
@@ -914,7 +1046,7 @@ def savings_report(s: Dict[str, Any]) -> List[str]:
 # opens the link, and is published only when they press the button there. It holds totals and nothing else: no
 # project name, file name, prompt, date or session id, and no model name that is not in the shipped price list.
 
-HOME_REPO = "islamkmansoori/model-effort-router"
+HOME_REPO = "islamkmansoori/Lymbix.Ai"
 REPORT_KEY = "model_effort_router_report"   # the key that marks a report; its value is the format number
 REPORT_FORMAT = 1
 REPORT_CATEGORY = "show-and-tell"            # the Discussions category the ready-filled post opens in
@@ -1010,12 +1142,11 @@ def usage_by_day(records: List[Dict[str, Any]], cfg: Dict[str, Any], routed: Opt
     first_day: Dict[str, str] = {}
     no_parent: Set[str] = set()
     for r in records:
-        p = price_of(r["model"], prices)
-        if p is None or not r["day"]:
-            continue
         u = r["usage"]
+        cost = cost_of(r["model"], u, cfg)
+        if cost is None or not r["day"]:
+            continue
         tokens = sum(int(u.get(k) or 0) for k in TOKEN_KEYS)
-        cost = usage_cost(u, p)
         day = days.setdefault(r["day"], {"replies": 0, "models": {}, "routed": {
             "subagents": 0, "replies": 0, "tokens": 0, "cost": 0.0, "at_parent": 0.0}})
         m = day["models"].setdefault(public_name(r["model"], prices, known),
@@ -1024,20 +1155,20 @@ def usage_by_day(records: List[Dict[str, Any]], cfg: Dict[str, Any], routed: Opt
         m["replies"] += 1
         m["tokens"] += tokens
         m["cost"] += cost
-        m["at_baseline"] += usage_cost(u, bp)
+        m["at_baseline"] += cost_of(base, u, cfg) or 0.0
         agent = r.get("agent") or ""
         call = routed.get(agent)
         if not call:
             continue
-        pp = price_of(started_by.get(call, ""), prices)
-        if pp is None:
+        at_parent = cost_of(started_by.get(call, ""), u, cfg)
+        if at_parent is None:
             no_parent.add(agent)
             continue
         ro = day["routed"]
         ro["replies"] += 1
         ro["tokens"] += tokens
         ro["cost"] += cost
-        ro["at_parent"] += usage_cost(u, pp)
+        ro["at_parent"] += at_parent
         if r["day"] < first_day.get(agent, "9999"):
             first_day[agent] = r["day"]
     for d in first_day.values():
@@ -1091,7 +1222,8 @@ def build_report(cwd: pathlib.Path, folders: List[pathlib.Path], cfg: Dict[str, 
     base = cfg.get("savings_baseline", "claude-opus-5-5")
     # rows from another tool's hook (see `link`) are not Claude Code usage: they are never counted here
     rows = [r for r in hook_rows(cwd / cfg["hook"]["runs_log"]) if str(r.get("tool") or "claude") == "claude"]
-    routed, gone = routed_agents(rows, subagent_index(folders))
+    # a helper whose model the router's choice did not decide is not the router's own part: it is left out of it
+    routed, gone = routed_agents([r for r in rows if choice_decided(r)], subagent_index(folders))
     fresh, no_parent = usage_by_day(read_usage(folders), cfg, routed)
     state_path = cwd / cfg["state"]
     try:
@@ -1143,7 +1275,7 @@ def report_post(rep: Dict[str, Any], table: bool = True) -> Tuple[str, str]:
     else:
         title = f"Savings report: model choice {part(rep['saved_usd'])} over {span}, the router not routing yet"
         own = "**The router's own choices:** none yet. The router has not routed a subagent in this project."
-    lines = [f"Shared with `router.py report` (model-effort-router {rep['router']}). An estimate from Claude Code's "
+    lines = [f"Shared with `router.py report` (Lymbix {rep['router']}). An estimate from Claude Code's "
              f"own usage records at API list prices, over {span}: {rep['replies']:,} model replies, "
              f"{rep['tokens']:,} tokens.", "", own, "",
              f"**All model choice:** ${rep['cost_usd']:,.2f} against ${rep['baseline_usd']:,.2f} with everything on "
@@ -1180,7 +1312,7 @@ def report_screen(rep: Dict[str, Any], local: Dict[str, Any]) -> Tuple[List[str]
     link = report_link(title, body)
     if len(link) > 7000:   # a very long link may be refused: leave the table out of it (the numbers stay)
         link = report_link(title, report_post(rep, table=False)[1])
-    lines = [f"model-effort-router {VERSION}: a savings report for this project. Nothing has been sent.",
+    lines = [f"Lymbix {VERSION}: a savings report for this project. Nothing has been sent.",
              f"It covers {local['from']} to {local['to']}. The post between the lines is all that would be shared: "
              "totals only, no project name, file name, prompt, date or session id.", "", "-" * 72, title, "", body,
              "-" * 72, ""]
@@ -1379,7 +1511,7 @@ def share(project: pathlib.Path, remove: bool = False, source: Optional[pathlib.
 
     def ours(g: Any) -> bool:
         return isinstance(g, dict) and any(isinstance(h, dict) and (SHARED_MARK in str(h.get("command", ""))
-                                                                    or NO_PYTHON in str(h.get("command", "")))
+                                                                    or NO_PYTHON_TAIL in str(h.get("command", "")))
                                            for h in g.get("hooks", []))
 
     def section(name: str) -> List[Any]:
@@ -1406,7 +1538,7 @@ def share(project: pathlib.Path, remove: bool = False, source: Optional[pathlib.
                       else ["This project does not carry a copy of the router: nothing to remove."])
     if source.resolve() == target.resolve():
         return False, [f"This is the project's own copy ({SHARED_DIR}/). To update it, run `share` from a newer "
-                       "model-effort-router (the plugin, or a clone of the repository)."]
+                       "Lymbix (the plugin, or a clone of the repository)."]
     missing = [f for f in SHARED_FILES if not (source / f).is_file()]
     if missing:
         return False, [f"Cannot find {missing[0]} next to this script: nothing was copied."]
@@ -1416,15 +1548,15 @@ def share(project: pathlib.Path, remove: bool = False, source: Optional[pathlib.
         shutil.copyfile(source / f, target / f)
     (target / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
     (target / "README.md").write_text(
-        f"# model-effort-router {VERSION} (this project's copy)\n\n"
+        f"# Lymbix {VERSION} (this project's copy of the router)\n\n"
         "This folder was written by `router.py share`. It makes Claude Code choose the model and effort for every\n"
         "subagent started in this project, for everyone who opens the project, with nothing to install.\n"
         f"The hooks that run it are in `{PROJECT_SETTINGS.as_posix()}`.\n\n"
         "- Do not edit these files. This project's own rules go in `.claude/model-router.json`.\n"
         "- Needs Python 3.9 or later on each machine. Without it the hook does nothing.\n"
-        "- Update: run `share` again from a newer model-effort-router. Remove: `share --remove`.\n"
+        "- Update: run `share` again from a newer Lymbix. Remove: `share --remove`.\n"
         "- Check: `python3 .claude/model-effort-router/scripts/router.py status`\n\n"
-        "Source and licence (MIT): https://github.com/islamkmansoori/model-effort-router\n", encoding="utf-8")
+        "Source and licence (MIT): https://github.com/islamkmansoori/Lymbix.Ai\n", encoding="utf-8")
     cmd = hook_commands("${CLAUDE_PROJECT_DIR}/" + SHARED_MARK)
     for name, matcher, command, timeout in (("PreToolUse", "Agent", cmd["route"], 15),
                                             ("SessionStart", "startup", cmd["check"], 10)):
@@ -1438,12 +1570,26 @@ def share(project: pathlib.Path, remove: bool = False, source: Optional[pathlib.
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     did = (f"Updated this project's copy from {before} to {VERSION}." if before and before != VERSION
-           else f"This project's copy is {VERSION}." if before else f"Put model-effort-router {VERSION} into {SHARED_DIR}/.")
+           else f"This project's copy is {VERSION}." if before else f"Put Lymbix {VERSION} into {SHARED_DIR}/.")
     return True, [did + f" Its hooks are in {PROJECT_SETTINGS}.",
                   f"Commit both: git add {SHARED_DIR.as_posix()} {PROJECT_SETTINGS.as_posix()}",
                   "From then on everyone who starts Claude Code in this folder is routed. They install nothing; "
                   "Claude Code asks them once whether they trust the project, as it does for any project with hooks. "
                   "Each machine needs Python 3.9 or later."]
+
+
+def plugin_id_here(cwd: pathlib.Path, home: Optional[pathlib.Path] = None) -> str:
+    """The id the plugin is switched on under for this folder (the project's local settings, then the project's,
+    then the user's); the id of a new install when none names it."""
+    for f in (cwd / ".claude" / "settings.local.json", cwd / PROJECT_SETTINGS,
+              (home or pathlib.Path.home()) / ".claude" / "settings.json"):
+        try:
+            ids = plugin_ids(json.loads(f.read_text(encoding="utf-8")).get("enabledPlugins"))
+        except (OSError, ValueError, AttributeError):
+            continue
+        if ids:
+            return ids[0]
+    return PLUGIN_ID
 
 
 def auto_update(cwd: pathlib.Path, home: Optional[pathlib.Path] = None) -> Optional[bool]:
@@ -1453,7 +1599,9 @@ def auto_update(cwd: pathlib.Path, home: Optional[pathlib.Path] = None) -> Optio
     for f in (cwd / ".claude" / "settings.local.json", cwd / PROJECT_SETTINGS,
               (home or pathlib.Path.home()) / ".claude" / "settings.json"):
         try:
-            entry = (json.loads(f.read_text(encoding="utf-8")).get("extraKnownMarketplaces") or {}).get(MARKETPLACE)
+            known = json.loads(f.read_text(encoding="utf-8")).get("extraKnownMarketplaces") or {}
+            # an install made before the rename keeps its marketplace under the old name
+            entry = known.get(MARKETPLACE) if isinstance(known.get(MARKETPLACE), dict) else known.get(OLD_MARKETPLACE)
         except (OSError, ValueError, AttributeError):
             continue
         if isinstance(entry, dict):
@@ -1482,12 +1630,36 @@ LINK_SINCE = (0, 10, 0)   # the first version whose plugin stays silent on a lin
 SWITCH_SINCE = (0, 11, 0)  # the first version that reads the switch (`routing off`, LOCAL_CONFIG)
 
 
+def move_over(scope: str = "") -> str:
+    """How an install under the plugin's old name moves to the new one: by itself at the next refresh of its
+    marketplace (the catalog's rename map), or at once with one command."""
+    return (f"it moves to the new name by itself the next time Claude Code refreshes its marketplace; to move it now, "
+            f"run `claude plugin marketplace update {OLD_MARKETPLACE}` and start a new session")
+
+
+def old_plugin_scope(cwd: Optional[pathlib.Path], user_settings: Optional[pathlib.Path]) -> Optional[str]:
+    """The Claude Code scope where the plugin is still on under its old name, or None. The nearest settings file that
+    names it decides, as in Claude Code: the project's local file, then the project's, then the user's."""
+    files = [("local", cwd / ".claude" / "settings.local.json"), ("project", cwd / PROJECT_SETTINGS)] if cwd else []
+    for scope, f in files + ([("user", user_settings)] if user_settings else []):
+        try:
+            plugins = json.loads(f.read_text(encoding="utf-8")).get("enabledPlugins")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(plugins, dict) and OLD_PLUGIN_ID in plugins:
+            return scope if plugins[OLD_PLUGIN_ID] is True else None
+    return None
+
+
 def older_plugin(claude_home: pathlib.Path) -> str:
     """The version of the plugin Claude Code has installed, when it is older than the first one that knows about
-    `link`; "" otherwise, and "" when Claude Code's own list cannot be read (its format is not documented)."""
+    `link`; "" otherwise, and "" when Claude Code's own list cannot be read (its format is not documented). Such a
+    version can only be listed under the plugin's old id; both ids are read."""
     try:
         data = json.loads((claude_home / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
-        found = [str(e.get("version") or "") for e in (data.get("plugins") or {}).get(PLUGIN_ID, []) if isinstance(e, dict)]
+        listed = data.get("plugins") or {}
+        found = [str(e.get("version") or "") for pid in [OLD_PLUGIN_ID] + plugin_ids(listed, on_only=False)
+                 for e in (listed.get(pid) or []) if isinstance(e, dict)]
     except (OSError, ValueError, AttributeError, TypeError):
         return ""
     old = [v for v in found if v and tuple(int(x) for x in re.findall(r"\d+", v)[:3]) < LINK_SINCE]
@@ -1802,7 +1974,7 @@ def _skill_step(tool: str, folder: pathlib.Path, text: str,
             "dirs": _missing_dirs(folder.parent)}
 
 
-MACHINE_README = """# model-effort-router {version} (this machine's copy)
+MACHINE_README = """# Lymbix {version} (this machine's copy of the router)
 
 This folder was written by `router.py link`. The hooks, rules and skills that `link` wrote for Claude Code and
 your other AI tools run the router from here, because this path does not move.
@@ -1815,7 +1987,7 @@ your other AI tools run the router from here, because this path does not move.
   first changed it.
 - Check: `{python} scripts/router.py status` in a project. Take everything out: `{python} scripts/router.py link --remove`.
 
-Source and licence (MIT): https://github.com/islamkmansoori/model-effort-router
+Source and licence (MIT): https://github.com/islamkmansoori/Lymbix.Ai
 """
 
 
@@ -1824,7 +1996,7 @@ def _copy_step(source: pathlib.Path, machine: pathlib.Path, python: str) -> Dict
     if source == machine:
         return {"tool": "machine", "kind": "copy", "path": str(machine), "write": False, "files": [], "readme": None,
                 "dirs": [], "say": "this is the machine's copy, so it is left as it is. To update it, run "
-                                   "`link --apply` from a newer model-effort-router (the plugin, or a clone)"}
+                                   "`link --apply` from a newer Lymbix (the plugin, or a clone)"}
     missing = [f for f in MACHINE_FILES if not (source / f).is_file()]
     if missing:
         raise LinkProblem(f"Cannot find {missing[0]} next to this script: nothing was written.")
@@ -1942,17 +2114,27 @@ def _tool_steps(key: str, t: Dict[str, Any], th: pathlib.Path, home: pathlib.Pat
         settings = at(t["settings"])
         data, existed = _hooks_file(settings)
         plugins = data.get("enabledPlugins")
-        if isinstance(plugins, dict) and plugins.get(PLUGIN_ID) is True:
+        ids_on = plugin_ids(plugins)
+        new_on = bool(ids_on)
+        old_on = isinstance(plugins, dict) and plugins.get(OLD_PLUGIN_ID) is True
+        if new_on or old_on:
             notes.append(f"The plugin is on for the whole machine ({settings}), so it already routes subagents in "
                          "every project. No hooks are written.")
+            if old_on:
+                notes.append(f"It is on under its old name ({OLD_PLUGIN_ID}): "
+                             + ("with both names on, every subagent is routed twice. Remove the old one: "
+                                f"`claude plugin uninstall {OLD_PLUGIN_ID}`." if new_on else f"{move_over()}."))
+            if len(ids_on) > 1:
+                notes.append(f"It is on twice ({', '.join(ids_on)}): every subagent is routed twice. Keep one: "
+                             f"`claude plugin uninstall {ids_on[-1]}`.")
             if _has_hooks(data, mark):
                 steps.append(_json_step(key, "unhook", settings, data, existed, _take_hooks(data, mark), 2, mark, old_by))
         else:
             old = older_plugin(th)
             if old:
                 notes.append(f"The plugin installed here is {old}. It does not know about `link`, so in a project "
-                             "where it is on, it and this machine's copy would both route. Update it first: "
-                             f"`claude plugin update {PLUGIN_ID}`.")
+                             "where it is on, it and this machine's copy would both route. It is under the plugin's "
+                             f"old name: {move_over()}. Do that first.")
             cmds = hook_commands(mark, mark=True)
             wanted = [("PreToolUse", hk.get("matcher", "Agent"), cmds["route"], 15),
                       ("SessionStart", "startup", cmds["check"], 10)]
@@ -2109,11 +2291,11 @@ def link_lines(plan: Dict[str, Any]) -> List[str]:
     """What `link` prints: each tool found and each file it would write or change, then the tools it cannot link."""
     done = plan["apply"]
     if not done:
-        out = [f"model-effort-router {VERSION}: the plan for this machine. Nothing has been written; add --apply to do it."]
+        out = [f"Lymbix {VERSION}: the plan for this machine. Nothing has been written; add --apply to do it."]
     elif plan["problems"] or plan["copy"] is None:
-        out = [f"model-effort-router {VERSION}: nothing was written."]
+        out = [f"Lymbix {VERSION}: nothing was written."]
     else:
-        out = [f"model-effort-router {VERSION}: `link --apply` did this."]
+        out = [f"Lymbix {VERSION}: `link --apply` did this."]
     out += [f"- {p}" for p in plan["problems"]]
     if plan["copy"] is not None:
         out.append(f"This machine's copy: {plan['copy']['path']}: {plan['copy']['say']}.")
@@ -2302,21 +2484,34 @@ def link_remove(home: Optional[pathlib.Path] = None, env: Optional[Dict[str, str
 
 
 def machine_status(cfg: Dict[str, Any], home: Optional[pathlib.Path] = None,
-                   env: Optional[Dict[str, str]] = None) -> List[str]:
-    """The status lines about the whole machine: who routes every project, and which other tools are linked."""
+                   env: Optional[Dict[str, str]] = None, cwd: Optional[pathlib.Path] = None) -> List[str]:
+    """The status lines about the whole machine: who routes every project, and which other tools are linked. With
+    `cwd`, the project's own Claude Code settings are read too, for the plugin still on under its old name."""
     env = os.environ if env is None else env
     home = (home or pathlib.Path.home()).resolve()
     out: List[str] = []
     t = tool_entry(cfg, "claude") or {}
     th = tool_home(t, home, env)
     settings = tool_path(t.get("settings", "{home}/settings.json"), home, env, th) if th else None
-    plugin_all = False
+    plugin_all = old_all = False
     try:
         data = json.loads(settings.read_text(encoding="utf-8")) if settings and settings.is_file() else {}
         plugins = data.get("enabledPlugins") if isinstance(data, dict) else None
-        plugin_all = isinstance(plugins, dict) and plugins.get(PLUGIN_ID) is True
+        ids_on = plugin_ids(plugins)
+        plugin_all = bool(ids_on)
+        old_all = isinstance(plugins, dict) and plugins.get(OLD_PLUGIN_ID) is True
+        if len(ids_on) > 1:
+            out.append(f"- WARNING: the plugin is on twice ({', '.join(ids_on)}). Every subagent is routed twice. "
+                       f"Keep one: `claude plugin uninstall {ids_on[-1]}`.")
     except (OSError, ValueError):
         pass
+    scope = old_plugin_scope(cwd, settings)
+    if scope and plugin_all:
+        out.append(f"- WARNING: the plugin is also on under its old name ({OLD_PLUGIN_ID}, {scope} scope). With both "
+                   "on, every subagent is routed twice. Remove the old one: `claude plugin uninstall "
+                   f"{OLD_PLUGIN_ID}{'' if scope == 'user' else ' --scope ' + scope}`.")
+    elif scope:
+        out.append(f"- The plugin is on under its old name ({OLD_PLUGIN_ID}, {scope} scope): {move_over(scope)}.")
     linked = machine_linked(env, home, cfg)
     if linked and plugin_all:
         out.append(f"- Every project: routed by this machine's copy ({linked}). WARNING: its hooks are in {settings} "
@@ -2326,6 +2521,8 @@ def machine_status(cfg: Dict[str, Any], home: Optional[pathlib.Path] = None,
         out.append("- Every project: routed. The plugin is on for the whole machine.")
     elif linked:
         out.append(f"- Every project: routed by this machine's copy ({linked}), through two hooks in {settings}.")
+    elif old_all:
+        out.append("- Every project: routed. The plugin is on for the whole machine, under its old name.")
     else:
         out.append("- Every project: only where the plugin is on. `link --apply` routes subagents in every project "
                    "of this machine.")
@@ -2423,9 +2620,10 @@ def routing_state(cwd: pathlib.Path, path: Optional[pathlib.Path] = None, env: O
                f"{VERSION} or later to update it.")
     last, count = last_routed(cwd / cfg["hook"]["runs_log"], session)
     return {"on": bool(cfg["hook"].get("enabled", True)), "where": where, "by": by, "by_version": theirs,
-            "can_switch": not old, "why": why, "band": str((cfg.get("band") or {}).get("show", "always")),
+            "can_switch": not old, "why": why, "band": str(band_rules(cfg).get("show", "line")),
+            "name": str(band_rules(cfg).get("name") or "Lymbix"),
             "last": {"chosen": chosen_of(last), "time": str(last.get("time", ""))} if last else None,
-            "count": count, "version": VERSION}
+            "count": count, "version": VERSION, "home": f"https://github.com/{HOME_REPO}"}
 
 
 def set_routing(cwd: pathlib.Path, want: bool, path: Optional[pathlib.Path] = None) -> Tuple[bool, List[str]]:
@@ -2478,13 +2676,131 @@ def routing_lines(st: Dict[str, Any]) -> List[str]:
     return out
 
 
+# The row above the prompt box in Claude Code draws what it is sent and holds no wording of its own: every word it
+# shows is built here, from the name in the rules (`band.name`). An agent is a side task Claude starts (a subagent).
+ON_LABEL = "On (agents only)"
+OFF_LABEL = "Off"
+
+
+_SHIPPED_LIVE: List[Dict[str, Any]] = []   # the shipped `live` section, read once
+
+
+def band_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The row's rules (`band` in the config); {} when someone's rules file holds something else there."""
+    band = cfg.get("band")
+    return band if isinstance(band, dict) else {}
+
+
+def live_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The live board's rules (`live` in the config). A value of the wrong kind in someone's rules file is passed
+    over and the shipped one stands, so that one bad number cannot take the row or the board away."""
+    def number(x: Any) -> bool:
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+    if not _SHIPPED_LIVE:
+        try:
+            shipped = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8")).get("live")
+        except (OSError, ValueError, AttributeError):
+            shipped = None
+        _SHIPPED_LIVE.append(shipped if isinstance(shipped, dict) else {})
+    out = dict(_SHIPPED_LIVE[0])
+    own = cfg.get("live")
+    for k, v in (own.items() if isinstance(own, dict) else []):
+        base = out.get(k)
+        if k not in out or (number(base) and number(v)) or (not number(base) and type(base) is type(v)):
+            out[k] = v
+    cols = out.get("columns")
+    if not (isinstance(cols, list) and cols and all(isinstance(c, dict) and isinstance(c.get("key"), str)
+                                                    and number(c.get("width")) and c["width"] > 0 for c in cols)):
+        out["columns"] = _SHIPPED_LIVE[0].get("columns") or []
+    return out
+MAIN_CHAT_LINE = "Your main chat is not changed. Its model is the one you pick (model picker or /model)."
+
+
+def explain_lines(st: Dict[str, Any], cfg: Dict[str, Any]) -> List[str]:
+    """What routing does here, in three short lines: the explainer under the row, `/routing help` and
+    `routing --explain` all print these."""
+    name = st["name"]
+    if st["on"]:
+        return [f"{name} picks the model for agents only: the side tasks Claude starts (subagents).", MAIN_CHAT_LINE,
+                "Savings shown are estimates at API list prices. They are not your bill."]
+    return [f"{name} is off in this folder: agents run on your main chat's model.", MAIN_CHAT_LINE,
+            f'Pick "{ON_LABEL}" to let it choose a model for each agent.']
+
+
+def routing_words(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """What the row shows beside the switch's own facts: the picker's value and choices, the one-press switch for
+    a surface that draws no picker (`flip`), the words of its buttons, the explainer, and when to ask again."""
+    name = st["name"]
+    on = bool(st["on"])
+    return {"value": "on" if on else "off",
+            "choices": [{"value": "on", "label": ON_LABEL}, {"value": "off", "label": OFF_LABEL}],
+            "flip": {"value": "off", "label": "Turn off"} if on else {"value": "on", "label": "Turn on"},
+            "words": {"help": "What is this?", "help_open": "Hide", "live": "Live", "live_open": "Hide live",
+                      "link": "GitHub", "on": "On", "off": "Off", "close": "Close", "broken": f"{name} is not working.",
+                      "stale": "The board could not be updated. /routing says why.",
+                      "usage": "Use /routing, /routing on, /routing off, /routing help, /routing live or /routing close."},
+            "line": status_line(on, None),
+            "explain": explain_lines(st, cfg),
+            "timing": {"after_start_ms": int(live_rules(cfg)["after_start_ms"])}}
+
+
+def status_line(on: bool, ticker: Optional[Dict[str, Any]], working: int = 0, mark: str = "") -> str:
+    """The one small line the row is while it is closed (`band.show` is `line`): a mark, the label, how routing
+    stands, the figure when there is one, how many agents work, and the word that opens the rest. `mark` is one of
+    IDLE_MARKS or WORK_MARKS (the first idle mark when left out). Claude Code puts the plugin's name in front of it."""
+    if not on:
+        return f"{OFF_MARK} {LIVE_LABEL}: {OFF_LABEL} {DOT} /routing"
+    parts = ["On"]
+    if not ticker:
+        parts.append("agents only")
+    else:
+        if working > 0:
+            parts.append(f"{_count(working, 'agent')} working")
+        if ticker.get("estimate", True) or working <= 0:
+            parts.append(ticker["text"] + (f" {ticker['arrow']}" if ticker.get("arrow") else ""))
+    parts.append("/routing")
+    return f"{mark or IDLE_MARKS[0]} {LIVE_LABEL}: {f' {DOT} '.join(parts)}"
+
+
+def pulse_rules(cfg: Dict[str, Any]) -> Tuple[int, int, bool]:
+    """The motion of the status line: the working beat in milliseconds (`live.pulse_ms`), the idle beat
+    (`live.idle_pulse_ms`) and whether it moves at all (`band.pulse`). A value of the wrong kind in someone's rules
+    file gives the shipped one: a beat that is not a number of at least 1, and a switch that is not true or false,
+    are passed over."""
+    lv = live_rules(cfg)
+
+    def beat_ms(key: str, shipped: int) -> int:
+        v = lv.get(key)
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 1 else shipped
+    flag = band_rules(cfg).get("pulse", True)
+    return beat_ms("pulse_ms", WORK_MS), beat_ms("idle_pulse_ms", IDLE_MS), (flag if isinstance(flag, bool) else True)
+
+
+def routing_said(st: Dict[str, Any]) -> str:
+    """One sentence for the person who has just switched: what is true in this folder now."""
+    if st["on"]:
+        return (f"{st['name']} is on in this folder: it picks a model for each agent. "
+                "Your main chat keeps your model.")
+    return f"{st['name']} is off in this folder: agents run on your main chat's model."
+
+
+def routing_answer(st: Dict[str, Any], cfg: Dict[str, Any], said: str = "", ok: bool = True,
+                   problem: str = "") -> Dict[str, Any]:
+    """Everything `routing --json` prints: the switch's facts, the row's words, and how the call went. `said` is
+    filled only by a call that switched."""
+    words = routing_words(st, cfg)
+    return {**st, "value": words["value"], "choices": words["choices"], "flip": words["flip"], "words": words["words"],
+            "explain": words["explain"], "line": words["line"], "said": said, "timing": words["timing"], "ok": ok,
+            "problem": problem}
+
+
 def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]] = None,
            home: Optional[pathlib.Path] = None) -> Tuple[List[str], bool]:
     """One screen: are the rules loaded, is the hook on, has it routed anything here, does anything override it."""
     hk = cfg["hook"]
     own_rules = (cwd / PROJECT_CONFIG).exists()
     mine = machine_rules_dir() / MACHINE_RULES
-    out = [f"model-effort-router {VERSION}",
+    out = [f"Lymbix {VERSION}",
            f"- Rules: {PROJECT_CONFIG} (this project's own)" if own_rules
            else f"- Rules: built in, with this machine's own rules from {mine}." if mine.is_file()
            else "- Rules: built in. Nothing to set up; `init` writes a copy to edit if you want other rules."]
@@ -2537,14 +2853,14 @@ def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]]
     else:
         out.append("- Team: only your own install routes here. `share` puts a copy into the project, so that "
                    "everyone who opens it is routed with nothing to install.")
-    out += machine_status(cfg, home)
+    out += machine_status(cfg, home, cwd=cwd)
     auto = None if shared_root() is not None else auto_update(cwd)
     if shared_root() is not None:
         out.append("- Updates: the project's copy stays at this version until someone runs `share` again from a newer one.")
     elif auto is True:
         out.append("- Updates: automatic. Claude Code refreshes the plugin in the background.")
     elif auto is False:
-        out.append(f"- Updates: by hand (`claude plugin update {PLUGIN_ID}`). To make them automatic, ask Claude to "
+        out.append(f"- Updates: by hand (`claude plugin update {plugin_id_here(cwd, home)}`). To make them automatic, ask Claude to "
                    "switch on automatic updates for the router, or use `/plugin`, Marketplaces.")
     out.append(f"- Python: {sys.version.split()[0]}.")
     limits = {k: v for k, v in (cfg.get("budget") or {}).items() if k in ("daily", "weekly", "monthly") and v}
@@ -2563,9 +2879,7 @@ def projects_dir_for(cwd: pathlib.Path) -> pathlib.Path:
 def spend(records: List[Dict[str, Any]], cfg: Dict[str, Any]) -> float:
     total = 0.0
     for r in records:
-        price = price_of(r["model"], cfg["prices"])
-        if price:
-            total += usage_cost(r["usage"], price)
+        total += cost_of(r["model"], r["usage"], cfg) or 0.0
     return total
 
 
@@ -2638,6 +2952,659 @@ def budget_cap(cwd: pathlib.Path, cfg: Dict[str, Any], now: Optional[float] = No
                                     f"{model}, {effort} (critical and risky tasks, and retries, are not capped)"}
 
 
+# ---- live: this chat's helpers, what each used, and the estimated saving so far ------------------------------------
+# One call reads the hook's log rows of ONE chat, that chat's own record file, and the record files of the helpers
+# the hook routed in it. Every file is read from the byte where the last call stopped; the running totals and those
+# bytes are kept in a small cache file that is safe to delete. Nothing is sent anywhere, and no message text is read
+# into the answer: a task's title is the short description the hook already wrote into its log.
+#
+# Every money figure is an estimate and says so (`money`). A helper gets one only when the model of the reply that
+# started it is known and priced, and its type is known to run on that model when nothing routes it (`has_estimate`).
+# A model choice changes the price of tokens, never their number, so no figure here is a count of tokens.
+
+LIVE_FORMAT = 1                     # the format of the answer and of the cache; a cache of another format is dropped
+ZERO = [0, 0, 0, 0, 0]              # input, output, cache read, 5-minute cache write, 1-hour cache write
+DOT = "\u00b7"                      # the middle dot between the parts of a line
+LIVE_LABEL = "Auto model"           # what the status line calls this
+# The motion of the status line (all marks are one width): a calm breathing dot while routing is on and ready, a
+# turning circle while agents work, and a still hollow dot while routing is off.
+IDLE_MARKS = ("\u25cf", "\u25c9", "\u25cb", "\u25c9")
+WORK_MARKS = ("\u25d0", "\u25d3", "\u25d1", "\u25d2")
+OFF_MARK = "\u25cb"
+WORK_MS = 300                       # the shipped working beat, when someone's rules hold something else
+IDLE_MS = 700                       # the shipped idle beat, likewise
+LIVE_MARKS = {"starting": "\u2026", "working": "\u25cf", "done": "\u2713", "stopped": "\u25a0",
+              "did_not_start": "\u00d7", "no_record": "?", "not_routed": "\u2013"}
+LIVE_ARROWS = {"up": "\u25b2", "down": "\u25bc", "flat": ""}       # which way the total last moved
+LIVE_TONES = {"up": "good", "down": "bad", "flat": "plain"}
+SPARK_MARKS = "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"   # the small chart: eight heights of one block
+LIVE_WORDS = {"did_not_start": "did not start", "no_record": "no record", "not_routed": "not routed"}
+NO_ESTIMATE = "no estimate"
+ACTIVE = ("starting", "working")
+RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]+)"')
+
+
+def say(text: str) -> None:
+    """Print text that may hold marks a console's own encoding lacks (the board's marks): as UTF-8 then."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+
+
+def stamp_of(iso: str) -> float:
+    """Seconds since 1970 for a time as Claude Code writes it (UTC, ending in Z) or as the hook writes it (local,
+    no zone); 0.0 when it cannot be read."""
+    try:
+        return datetime.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def iso_of(seconds: float) -> str:
+    """The same moment the way Claude Code writes it."""
+    try:
+        return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def new_lines(path: pathlib.Path, at: int, cap: int) -> Tuple[List[bytes], int, int]:
+    """The whole lines a file gained since byte `at`, at most `cap` bytes of them: (lines, the byte to start from
+    next time, the file's size; -1 when it cannot be read). A last line that is still being written waits for the
+    next call. A file that shrank is read from its start. One line longer than `cap` is read whole."""
+    try:
+        with path.open("rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if size < at:
+                at = 0
+            fh.seek(at)
+            data = fh.read(max(0, min(size - at, max(1, cap))))
+            if data and b"\n" not in data and len(data) >= cap:
+                data += fh.readline()
+    except OSError:
+        return [], at, -1
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], at, size
+    return data[:end].split(b"\n"), at + end + 1, size
+
+
+def read_transcript(path: pathlib.Path, st: Dict[str, Any], cap: int, tiers: Optional[List[int]] = None,
+                    keep_ids: int = 5000) -> int:
+    """Add the next piece of one record file (at most `cap` bytes) to its running totals `st`. Returns the file's
+    size (-1: not there). Each reply counts once, by its id, however many lines carry it and however far below a
+    copy of it is written again. Totals are kept per model and per price tier (see `tier_of`). Also kept: which
+    reply made each call that starts a helper (`starts`, with that reply's model), and how each such call ended
+    (`ends`). No text of any message is kept."""
+    at = int(st.get("at") or 0)
+    lines, new_at, size = new_lines(path, at, cap)
+    if 0 <= size < at:                       # the file shrank: what was counted is gone, so count again from its start
+        st.clear()
+    st["at"] = new_at
+    ids: List[str] = st.setdefault("ids", [])
+    seen = set(ids)
+    models: Dict[str, Any] = st.setdefault("models", {})
+    starts: Dict[str, Any] = st.setdefault("starts", {})   # call id -> [model of the reply that made it, its time]
+    ends: Dict[str, Any] = st.setdefault("ends", {})       # call id -> [how it ended, when]
+    tiers = tiers or []
+    for raw in lines:
+        if b'"usage"' not in raw:
+            if b'"tool_result"' not in raw or not any(c.decode("utf-8", "ignore") in starts
+                                                      for c in RESULT_ID.findall(raw)):
+                continue
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        m = d.get("message") if isinstance(d.get("message"), dict) else {}
+        content = m.get("content") if isinstance(m.get("content"), list) else []
+        when = str(d.get("timestamp") or "")
+        if d.get("type") == "user":
+            tur = d.get("toolUseResult")
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in starts:
+                    how = "error" if b.get("is_error") else str(tur.get("status") or "") if isinstance(tur, dict) else ""
+                    if how != "async_launched" or b["tool_use_id"] not in ends:
+                        ends[b["tool_use_id"]] = [how, when]
+            continue
+        u, model = m.get("usage"), str(m.get("model") or "")
+        if d.get("type") != "assistant" or not isinstance(u, dict) or not model or model.startswith("<"):
+            continue
+        for b in content:   # every line of a streamed reply: the call that starts a helper may be on any of them
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in ("Agent", "Task") and b.get("id"):
+                starts.setdefault(str(b["id"]), [model, when])
+        key = str(m.get("id") or d.get("requestId") or d.get("uuid") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        ids.append(key)
+        row = models.setdefault(model, {}).setdefault(tier_of(prompt_size(u), tiers), {"replies": 0, "tokens": list(ZERO)})
+        row["replies"] += 1
+        row["tokens"] = [a + b for a, b in zip(row["tokens"], usage_kinds(u))]
+        st["first"] = st.get("first") or when
+        st["last"] = {"model": model, "effort": d.get("effort") if isinstance(d.get("effort"), str) else None,
+                      "time": when}
+    del ids[:-max(1, keep_ids)]
+    return size
+
+
+def session_metas(sdir: pathlib.Path) -> Dict[str, Dict[str, Any]]:
+    """One chat's helpers as Claude Code recorded them, by the id of the call that started each."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for f in sorted((sdir / "subagents").glob("agent-*.meta.json")):
+        try:
+            meta = json.loads(f.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, ValueError):
+            continue
+        call = meta.get("toolUseId") if isinstance(meta, dict) else None
+        if call:
+            out[str(call)] = {"agent": f.name[len("agent-"):-len(".meta.json")], "session": sdir.name,
+                              "description": str(meta.get("description") or ""), "type": str(meta.get("agentType") or ""),
+                              "finished": meta.get("finished") is True,
+                              "stopped": bool(meta.get("stoppedByUser") or meta.get("sweptByStop")),
+                              "parent": str(meta.get("parentAgentId") or "")}
+    return out
+
+
+def task_status(row: Dict[str, Any], meta: Optional[Dict[str, Any]], ends: Dict[str, Any], now: float,
+                cfg: Dict[str, Any]) -> str:
+    """Where one helper start of the hook's log stands: `not_routed` (the hook left the call alone), `did_not_start`
+    (the call was refused), `starting` (routed, no record yet), `no_record` (still none after `starting_seconds`),
+    `working`, `done`, or `stopped`. `ends` says how each call ended in the record of the chat that made it."""
+    if row.get("action") != "routed":
+        return "not_routed"
+    end = ends.get(str(row.get("tool_use_id") or "")) or ["", ""]
+    if meta is None:
+        if end[0] == "error":
+            return "did_not_start"
+        began = float(row.get("at") or 0) or stamp_of(str(row.get("time") or ""))
+        return "starting" if now - began < float(live_rules(cfg)["starting_seconds"]) else "no_record"
+    if meta.get("finished") or end[0] == "completed":
+        return "done"
+    if meta.get("stopped") or end[0] == "error":
+        return "stopped"
+    return "working"
+
+
+def has_estimate(task: Dict[str, Any], cfg: Dict[str, Any]) -> str:
+    """"" when a helper gets an estimated saving, else the reason it does not: `not_routed`; `no_reply` (nothing on
+    record yet); `no_price` (a model it ran on, or the model that started it, has no price); `no_starter` (the reply
+    that started it was not found: nothing stands in for it, not the chat's model and not the config's baseline);
+    `type` (its type is not in `live.count_types`, so it may have a model of its own when nothing routes it);
+    `own_default` (helpers have a default model of their own on this machine, see HELPER_DEFAULT_ENV, so the chat's
+    model is not what this helper would have run on); `overridden` (a setting made the helper ignore the choice)."""
+    if task["status"] == "not_routed":
+        return "not_routed"
+    if task.get("overridden"):
+        return "overridden"
+    if task.get("helper_default"):
+        return "own_default"
+    if not task["replies"]:
+        return "no_reply"
+    if task["unpriced_replies"]:
+        return "no_price"
+    if not task["starter"]:
+        return "no_starter"
+    if price_key(task["starter"], cfg["prices"]) is None:
+        return "no_price"
+    if task["type"] not in live_rules(cfg)["count_types"]:
+        return "type"
+    return ""
+
+
+def money(x: float) -> str:
+    """A dollar figure as the row and the board write it: marked as an estimate, signed, to the cent."""
+    cents = round(float(x), 2)
+    if cents == 0:
+        return "est. $0.00"
+    return f"est. {'+' if cents > 0 else '-'}${abs(cents):,.2f}"
+
+
+def tone_of(x: Optional[float]) -> str:
+    """`good` for a saving, `bad` for a choice that cost more, `plain` for nothing or none."""
+    cents = round(float(x or 0), 2)
+    return "good" if cents > 0 else "bad" if cents < 0 else "plain"
+
+
+def model_label(model: Optional[str], effort: Optional[str], cfg: Dict[str, Any]) -> str:
+    """A model and effort as the board writes them: the family and version, a middle dot, the effort. The name is
+    built from the model's key in the price list (`claude-<family>-<n>-<n>` becomes `<Family> <n>.<n>`), so a new
+    model needs a price row and nothing else; a name the list does not know is written as it came."""
+    model = str(model or "")
+    key = price_key(model, cfg["prices"]) or model
+    words: List[str] = []
+    version: List[str] = []
+    for part in (key[len("claude-"):] if key.startswith("claude-") else key).split("-"):
+        if words and part.isdigit() and len(part) <= 2:
+            version.append(part)
+        elif version:
+            break
+        else:
+            words.append(part.capitalize() if part.islower() else part)
+    name = " ".join(w for w in words if w) + (" " + ".".join(version) if version else "")
+    return name + (f" {DOT} {effort}" if name and effort else "")
+
+
+def newest_session(log: pathlib.Path) -> str:
+    """The session of the newest row the hook wrote for Claude Code, from the end of its log; "" when there is none."""
+    try:
+        with log.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - LOG_TAIL))
+            lines = fh.read().decode("utf-8", errors="ignore").splitlines()
+    except OSError:
+        return ""
+    for ln in reversed(lines[1:] if size > LOG_TAIL else lines):
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("session") and str(r.get("tool") or "claude") == "claude" \
+                and SAFE_ID.match(str(r["session"])):
+            return str(r["session"])
+    return ""
+
+
+def _sum_models(models: Dict[str, Any], cfg: Dict[str, Any], starter: str = "") -> Dict[str, Any]:
+    """Replies, tokens by kind and cost of running totals kept per model and price tier; with `starter`, also the
+    same tokens priced on that model. Replies on a model with no price are counted in `unpriced`, never priced."""
+    tok, cost, at_starter, replies, unpriced = list(ZERO), 0.0, 0.0, 0, 0
+    most: Tuple[int, str] = (0, "")
+    for model, by_tier in sorted(models.items()):
+        n = 0
+        for tier, row in by_tier.items():
+            n += row["replies"]
+            tok = [a + b for a, b in zip(tok, row["tokens"])]
+            price = price_at(model, int(tier), cfg)
+            if price is None:
+                unpriced += row["replies"]
+                continue
+            cost += usage_cost(kinds_usage(row["tokens"]), price)
+            base = price_at(starter, int(tier), cfg) if starter else None
+            if base is not None:
+                at_starter += usage_cost(kinds_usage(row["tokens"]), base)
+        replies += n
+        if n > most[0]:
+            most = (n, model)
+    return {"replies": replies, "ran_on": most[1], "unpriced": unpriced, "cost": cost, "at_starter": at_starter,
+            "tokens": {"input": tok[0], "output": tok[1], "cache_read": tok[2], "cache_write": tok[3] + tok[4],
+                       "total": sum(tok)}}
+
+
+def _live_cache(path: pathlib.Path) -> Dict[str, Any]:
+    """What the board kept from its earlier calls, by chat; {} when there is nothing it can use."""
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    ok = isinstance(kept, dict) and kept.get("live") == LIVE_FORMAT and isinstance(kept.get("sessions"), dict)
+    return {k: v for k, v in kept["sessions"].items() if isinstance(v, dict)} if ok else {}
+
+
+def live_state(cwd: pathlib.Path, cfg: Dict[str, Any], session: str, transcript: Optional[pathlib.Path] = None,
+               folder: Optional[pathlib.Path] = None, now: Optional[float] = None,
+               use_cache: bool = True) -> Dict[str, Any]:
+    """`_live_state`, and when what the board kept from earlier calls cannot be used (a value of the wrong kind
+    somewhere inside the cache file), the kept file is dropped and the chat is read afresh, once."""
+    try:
+        return _live_state(cwd, cfg, session, transcript, folder, now, use_cache)
+    except Exception:  # noqa: BLE001  whatever the kept file held, a fresh reading is the answer
+        if not use_cache:
+            raise
+        try:
+            (cwd / live_rules(cfg)["cache"]).unlink()
+        except OSError:
+            pass
+        return _live_state(cwd, cfg, session, transcript, folder, now, use_cache)
+
+
+def _live_state(cwd: pathlib.Path, cfg: Dict[str, Any], session: str, transcript: Optional[pathlib.Path] = None,
+                folder: Optional[pathlib.Path] = None, now: Optional[float] = None,
+                use_cache: bool = True) -> Dict[str, Any]:
+    """One chat's helper starts as the hook logged them, with what Claude Code's records say each has used so far:
+    the `numbers` of the board, plus whether the chat's record was `found` and whether everything has been read
+    (`complete`). One call reads for at most `live.max_seconds_per_call`, in pieces of `live.chunk_bytes`; a long
+    chat is caught up over several calls, and until then no task and no figure is given. Where the hook has seen
+    no helper start in the chat, nothing is opened and nothing is written."""
+    import time
+    began = time.perf_counter()
+    lv = live_rules(cfg)
+    now = time.time() if now is None else now
+    cap = max(1, int(lv["chunk_bytes"]))
+    tiers = price_tiers(cfg)
+    log = cwd / cfg["hook"]["runs_log"]
+    session = session or (transcript.stem if transcript else "") or newest_session(log)
+    if not SAFE_ID.match(session):           # a session id is letters, digits, "-" and "_": nothing else reaches a path
+        session = ""
+    main_file = transcript or (folder or projects_dir_for(cwd)) / (session + ".jsonl")
+    sdir = main_file.parent / (main_file.stem if transcript else session)
+    blank_total = {"tasks": 0, "working": 0, "with_estimate": 0, "tokens": 0, "cost_usd": 0.0, "baseline_usd": 0.0,
+                   "saved_usd": 0.0, "change_usd": 0.0, "move": "flat"}
+    out: Dict[str, Any] = {"session": session, "found": False, "complete": True, "rows": {},
+                           "numbers": {"main": {"model": None, "effort": None}, "tasks": [], "total": blank_total,
+                                       "series": []}}
+    if not session:
+        out["took_ms"] = round(1000 * (time.perf_counter() - began), 1)
+        return out
+
+    cache = cwd / lv["cache"]
+    kept = _live_cache(cache) if use_cache else {}
+    made = {"tiers": tiers, "main": str(main_file)}       # what the kept totals were counted with
+    st = kept.get(session) if isinstance(kept.get(session), dict) else {}
+    whole = (st.get("made") == made and isinstance(st.get("log"), dict) and isinstance(st["log"].get("rows"), list)
+             and isinstance(st.get("main"), dict) and isinstance(st.get("agents"), dict) and isinstance(st.get("series"), list))
+    if not whole:                            # nothing kept, or kept with other prices or for another file: read afresh
+        st = {"made": made, "log": {"at": 0, "rows": []}, "main": {}, "agents": {}, "series": []}
+    before = json.dumps(st, sort_keys=True)
+    deadline = time.monotonic() + float(lv["max_seconds_per_call"])
+    further = [False]
+
+    def read_on(read: Any, where: Dict[str, Any], path: pathlib.Path) -> Tuple[int, bool]:
+        """Read one file piece by piece, to its end or until the call's time is up: (its size, or -1 when it is not
+        there; whether its end was reached). One piece that adds something is always read, so every call gets
+        further, however short its time."""
+        while not further[0] or time.monotonic() < deadline:
+            was = int(where.get("at") or 0)
+            size = read(where)
+            further[0] = further[0] or where["at"] != was
+            if size < 0 or where["at"] >= size or where["at"] == was:
+                return size, True
+        try:
+            return path.stat().st_size, False
+        except OSError:
+            return -1, False
+
+    # 1. the hook's log: only the rows it gained, only this chat's, only Claude Code's
+    def read_log(where: Dict[str, Any]) -> int:
+        at = int(where.get("at") or 0)
+        lines, where["at"], size = new_lines(log, at, cap)
+        if 0 <= size < at:
+            del where["rows"][:]
+        for raw in lines:
+            if session.encode("utf-8") not in raw:
+                continue
+            try:
+                r = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and r.get("session") == session and str(r.get("tool") or "claude") == "claude":
+                where["rows"].append({k: r.get(k) for k in ("time", "at", "agent_type", "description", "tool_use_id",
+                                                             "action", "model", "effort", "overridden_by",
+                                                             "helper_default")})
+        return size
+
+    _, complete = read_on(read_log, st["log"], log)
+    rows: List[Dict[str, Any]] = st["log"]["rows"]
+
+    # 2. the chat's own record, and the records of the helpers the hook routed (and of a helper that started one).
+    #    A chat in which the hook saw no helper start is not opened at all: there is nothing to count in it.
+    if rows:
+        size, done = read_on(lambda where: read_transcript(main_file, where, cap, tiers, int(lv["reply_ids"])),
+                             st["main"], main_file)
+        out["found"] = size >= 0
+        complete = complete and done
+    else:
+        out["found"] = main_file.is_file()
+    index = session_metas(sdir) if rows else {}
+    agent_of, _ = routed_agents([{**r, "session": sdir.name} for r in rows], index)    # {helper: the call that started it}
+    call_agent = {call: agent for agent, call in agent_of.items()}
+    for agent in sorted(set(agent_of) | {index[c]["parent"] for c in call_agent if index[c]["parent"]}):
+        if not SAFE_ID.match(agent):         # a parent's id comes from a file's content: only a plain id is used
+            continue
+        a = st["agents"].setdefault(agent, {})
+        if a.get("done"):
+            continue
+        record = sdir / "subagents" / f"agent-{agent}.jsonl"
+        size, done = read_on(lambda where: read_transcript(record, where, cap, tiers, int(lv["reply_ids"])), a, record)
+        complete = complete and done
+        if done and size >= 0 and a["at"] >= size and index.get(agent_of.get(agent, ""), {}).get("finished"):
+            # Claude Code marks a helper finished a moment BEFORE its last replies reach the record (measured: about
+            # 0.1 s). So the record is read until it has been still for `settle_seconds`; only then is it never
+            # read again. The file's own time is compared with the real clock, whatever `now` a caller gave.
+            try:
+                still = time.time() - record.stat().st_mtime
+            except OSError:
+                still = 0.0
+            if still >= float(lv["settle_seconds"]):
+                a["done"] = True
+                a["ids"] = []
+
+    # 3. one task per helper start the hook saw in this chat
+    default_now = os.environ.get(HELPER_DEFAULT_ENV, "")     # for rows written before the hook logged it
+    tasks: List[Dict[str, Any]] = []
+    extra: Dict[str, Dict[str, Any]] = {}
+    used: Set[str] = set()
+    for i, r in enumerate(rows):
+        routed = r.get("action") == "routed"
+        call = str(r.get("tool_use_id") or "")
+        if routed and not call:              # a row written before 0.9.0: the call routed_agents matched by its title
+            call = next((c for c in call_agent if c not in used
+                         and index[c]["description"][:120] == str(r.get("description") or "")), "")
+        if call and call in used:            # the same call logged twice is one helper: it is counted once
+            continue
+        used.add(call)
+        meta = index.get(call) if call else None
+        agent = call_agent.get(call, "") if routed else ""
+        a = st["agents"].get(agent, {}) if agent else {}
+        where = st["agents"].get(meta["parent"], {}) if meta and meta["parent"] else st["main"]
+        start = (where.get("starts") or {}).get(call)
+        t = _sum_models(a.get("models") or {}, cfg, start[0] if start else "")
+        task: Dict[str, Any] = {
+            "id": call or f"row-{i}", "agent": agent, "type": str(r.get("agent_type") or (meta or {}).get("type") or ""),
+            "chosen": (chosen_of(r) if routed else chosen_of(r, "default") if r.get("model") or r.get("effort") else ""),
+            "ran_on": t["ran_on"],
+            "status": task_status({**r, "tool_use_id": call}, meta, where.get("ends") or {}, now, cfg),
+            "started": a.get("first") or (start[1] if start else "")
+            or iso_of(float(r.get("at") or 0) or stamp_of(str(r.get("time") or ""))),
+            "last": str((a.get("last") or {}).get("time") or ""), "starter": start[0] if start else "",
+            "replies": t["replies"], "tokens": t["tokens"], "cost_usd": round(t["cost"], 4) if routed else None,
+            "baseline_usd": None, "saved_usd": None, "why_not": "", "unpriced_replies": t["unpriced"]}
+        if task["status"] == "working":      # its chat may have ended under it: silent too long reads stopped
+            seen = stamp_of(task["last"] or task["started"]) or float(r.get("at") or 0)
+            if seen and now - seen > float(lv["quiet_seconds"]):
+                task["status"] = "stopped"
+        task["overridden"] = any(str(x).startswith(MODEL_FORCE_ENV) for x in (r.get("overridden_by") or []))
+        task["helper_default"] = str(r.get("helper_default") or default_now or "") if routed else ""
+        task["why_not"] = has_estimate(task, cfg)
+        if not task["why_not"]:
+            task["baseline_usd"] = round(t["at_starter"], 4)
+            task["saved_usd"] = round(t["at_starter"] - t["cost"], 4)
+        tasks.append(task)
+        extra[task["id"]] = {"title": str(r.get("description") or "")[:120], "model": r.get("model"),
+                             "effort": r.get("effort"), "order": i}
+
+    counted = [t for t in tasks if t["saved_usd"] is not None]
+    saved = round(sum((t["saved_usd"] for t in counted), 0.0), 4)
+    total = {"tasks": len(tasks), "working": sum(t["status"] in ACTIVE for t in tasks), "with_estimate": len(counted),
+             "tokens": sum(t["tokens"]["total"] for t in tasks),
+             "cost_usd": round(sum((t["cost_usd"] for t in counted), 0.0), 4),
+             "baseline_usd": round(sum((t["baseline_usd"] for t in counted), 0.0), 4), "saved_usd": saved,
+             "change_usd": 0.0, "move": "flat"}
+
+    # 4. the total over time, for the arrow and the small chart: one point each time it changes by a cent or more
+    series: List[List[float]] = st["series"]
+    if complete:
+        if not series:                       # the first full reading: the helpers' own times stand in for the past
+            past = sorted(counted, key=lambda t: stamp_of(t["last"] or t["started"]))
+            series.append([int(stamp_of(past[0]["started"]) or now) if past else int(now), 0.0])
+            run = 0.0
+            for t in past:
+                run = round(run + t["saved_usd"], 4)
+                if round(run, 2) != round(series[-1][1], 2):
+                    series.append([int(stamp_of(t["last"] or t["started"]) or now), run])
+        if round(saved, 2) != round(series[-1][1], 2):
+            series.append([int(now), saved])
+        del series[:-max(2, int(lv["series_points"]))]
+        if len(series) > 1:
+            total["change_usd"] = round(series[-1][1] - series[-2][1], 4)
+            step = round(series[-1][1], 2) - round(series[-2][1], 2)
+            total["move"] = "up" if step > 0 else "down" if step < 0 else "flat"
+
+    if use_cache and (rows or not complete) and json.dumps(st, sort_keys=True) != before:
+        st["used"] = now
+        kept[session] = st
+        newest = sorted(kept, key=lambda k: -float(kept[k].get("used") or 0))[:max(1, int(lv["sessions_kept"]))]
+        try:
+            first = not cache.exists()
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(cache, json.dumps({"live": LIVE_FORMAT, "sessions": {k: kept[k] for k in newest}},
+                                           separators=(",", ":")).encode("utf-8"))
+            if first and cfg.get("keep_run_data_out_of_git", True):
+                keep_out_of_git(cwd, [cache.name])
+        except OSError:
+            pass                             # the cache is only speed: without it the next call reads again
+
+    out["complete"] = complete
+    if complete:                             # until everything is read, any figure would be a part of the truth
+        last = st["main"].get("last") or {}
+        out["rows"] = extra
+        out["numbers"] = {"main": {"model": last.get("model"), "effort": last.get("effort")}, "tasks": tasks,
+                          "total": total, "series": [list(p) for p in series]}
+    out["took_ms"] = round(1000 * (time.perf_counter() - began), 1)
+    return out
+
+
+def _spark(series: List[List[float]], points: int) -> str:
+    """The last totals as one line of blocks, lowest to highest; "" until there are two of them."""
+    vals = [float(p[1]) for p in series[-max(2, points):]]
+    if len(vals) < 2:
+        return ""
+    low, high = min(vals), max(vals)
+    top = len(SPARK_MARKS) - 1
+    return "".join(SPARK_MARKS[int(round((v - low) / (high - low) * top)) if high > low else 0] for v in vals)
+
+
+def _cut(text: str, width: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= width else text[:max(1, width - 1)].rstrip() + "\u2026"
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def live_board(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any]) -> Dict[str, Any]:
+    """The board as it is drawn: every word, mark, tone, the arrow, the small chart and the columns. The row above
+    the prompt box draws this as it stands; it decides nothing and formats no figure."""
+    lv = live_rules(cfg)
+    num = st["numbers"]
+    tasks, total, main = num["tasks"], num["total"], num["main"]["model"]
+    head = f"Live {DOT} this chat" + (f" {DOT} main chat on {model_label(main, None, cfg)} (your pick)" if main else "")
+    board: Dict[str, Any] = {
+        "head": head, "spark": "", "columns": [dict(c) for c in lv["columns"]], "rows": [], "more": "",
+        "total": {"mark": "", "title": "", "model": "", "tokens": "", "saved": "", "tone": "plain", "arrow": "",
+                  "arrow_tone": "plain"},
+        "note": "", "empty": ""}
+    if not st["complete"]:
+        board["empty"] = "Reading this chat's records (first time only)."
+    elif not tasks:
+        board["empty"] = ("No agents yet in this chat. When Claude starts one, it shows here with its model."
+                          if routing["on"] else
+                          f'{routing["name"]} is off in this folder, so there is nothing to show. '
+                          f'Pick "{ON_LABEL}" to start.')
+    elif not st["found"]:
+        board["empty"] = "This chat's records were not found, so nothing can be shown yet."
+    if board["empty"]:
+        return board
+
+    rows = st["rows"]
+    wide = next((int(c["width"]) for c in lv["columns"] if c.get("key") == "title"), 28)
+    order = sorted(tasks, key=lambda t: (t["status"] not in ACTIVE, -rows[t["id"]]["order"]))   # working first, then newest
+    shown = order[:max(1, int(lv["max_rows"]))]
+    for t in shown:
+        x = rows[t["id"]]
+        board["rows"].append({
+            "id": t["id"], "mark": LIVE_MARKS[t["status"]], "title": _cut(x["title"], int(lv["title_chars"])),
+            "model": model_label(t["ran_on"] or x["model"], x["effort"], cfg),
+            "tokens": f"{t['tokens']['total']:,}" if t["replies"] else "",
+            "saved": LIVE_WORDS.get(t["status"]) or (NO_ESTIMATE if t["saved_usd"] is None else money(t["saved_usd"])),
+            "tone": tone_of(t["saved_usd"])})
+    if len(order) > len(shown):
+        board["more"] = f"+{len(order) - len(shown)} earlier (in the total)"
+    title = f"Total {DOT} {_count(total['tasks'], 'agent')}" + (f", {total['working']} working" if total["working"] else "")
+    if len(title) > wide:
+        title = title[len(f"Total {DOT} "):]
+    some = total["with_estimate"] > 0
+    move = total["move"] if some else "flat"
+    board["total"] = {"mark": "", "title": title, "model": f"{total['with_estimate']} with an estimate",
+                      "tokens": f"{total['tokens']:,}" if total["tokens"] else "",
+                      "saved": money(total["saved_usd"]) if some else NO_ESTIMATE,
+                      "tone": tone_of(total["saved_usd"]) if some else "plain",
+                      "arrow": LIVE_ARROWS[move], "arrow_tone": LIVE_TONES[move]}
+    board["spark"] = _spark(num["series"], int(lv["spark_points"])) if some else ""
+    board["note"] = "est. = the same tokens on your main chat's model, at list prices. Not your bill."
+    return board
+
+
+def live_ticker(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The figure in the row itself, or None for no figure: while the chat's records are still being read or were
+    not found, before any helper was routed in this chat, with `band.ticker` false, and where the row shows no
+    switch to act on (routing is off here, or an older copy routes)."""
+    total = st["numbers"]["total"]
+    routed = sum(t["status"] != "not_routed" for t in st["numbers"]["tasks"])
+    if not st["complete"] or not st["found"] or not routed or not band_rules(cfg).get("ticker", True) \
+            or not routing["on"] or not routing["can_switch"]:
+        return None
+    if not total["with_estimate"]:
+        return {"text": ("model" if routed == 1 else "models") + " picked for " + _count(routed, "agent"),
+                "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False}
+    return {"text": money(total["saved_usd"]), "tone": tone_of(total["saved_usd"]),
+            "arrow": LIVE_ARROWS[total["move"]], "arrow_tone": LIVE_TONES[total["move"]], "estimate": True}
+
+
+def live_lines(board: Dict[str, Any]) -> List[str]:
+    """The board as plain text, one line per row: what `live` prints without --json."""
+    def line(r: Dict[str, Any]) -> str:
+        cells = []
+        for c in board["columns"]:
+            text = str(r.get(c["key"]) or "")
+            if c["key"] == "title" and r.get("mark"):
+                text = r["mark"] + " " + text
+            cells.append(text.rjust(int(c["width"])) if c.get("align") == "end" else text.ljust(int(c["width"])))
+        return (" ".join(cells) + (" " + r["arrow"] if r.get("arrow") else "")).rstrip()
+
+    out = [board["head"] + ("   " + board["spark"] if board["spark"] else "")]
+    if board["empty"]:
+        return out + [board["empty"]]
+    out += [line(r) for r in board["rows"]]
+    if board["more"]:
+        out.append(board["more"])
+    return out + [line(board["total"]), board["note"]]
+
+
+def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathlib.Path] = None, session: str = "",
+                transcript: Optional[pathlib.Path] = None, folder: Optional[pathlib.Path] = None,
+                now: Optional[float] = None, use_cache: bool = True) -> Dict[str, Any]:
+    """Everything `live --json` prints: the switch's own answer, the figure for the row, the board ready to draw,
+    the numbers behind it, and how soon to ask again (0: no need until something happens)."""
+    lv = live_rules(cfg)
+    st = live_state(cwd, cfg, session, transcript, folder, now, use_cache)
+    routing = routing_answer(routing_state(cwd, project, session=st["session"]), cfg)
+    ticker = live_ticker(st, cfg, routing)
+    working = sum(t["status"] in ACTIVE for t in st["numbers"]["tasks"])
+    busy = working > 0
+    n_work = working if ticker else 0         # no ticker (records unread, not found, no figure): no working part
+    work_ms, idle_ms, beat = pulse_rules(cfg)
+    if not routing["on"] or not beat:
+        pulse: Dict[str, Any] = {"lines": [], "ms": 0, "for_ms": 0}
+    elif ticker and n_work:      # agents work: a turning circle, which the router must keep confirming
+        pulse = {"lines": [status_line(True, ticker, n_work, m) for m in WORK_MARKS], "ms": work_ms,
+                 "for_ms": int(float(lv["tick_seconds"]) * 1000 * 3)}
+    else:                        # on and ready: a breathing dot, with no limit (nothing has to be confirmed)
+        pulse = {"lines": [status_line(True, ticker, n_work, m) for m in IDLE_MARKS], "ms": idle_ms, "for_ms": 0}
+    refresh = int(lv["reading_ms"]) if not st["complete"] else int(float(lv["tick_seconds"]) * 1000) if busy else 0
+    return {"live": LIVE_FORMAT, "version": VERSION, "session": st["session"], "found": st["found"],
+            "complete": st["complete"], "routing": routing, "ticker": ticker,
+            "line": status_line(bool(routing["on"]), ticker, n_work), "pulse": pulse,
+            "board": live_board(st, cfg, routing), "numbers": st["numbers"], "refresh_ms": refresh,
+            "took_ms": st["took_ms"]}
+
+
 # ---- command line --------------------------------------------------------------------------------------------
 
 def main(argv: List[str]) -> int:
@@ -2680,6 +3647,16 @@ def main(argv: List[str]) -> int:
     rt.add_argument("switch", nargs="?", choices=("on", "off"))
     rt.add_argument("--session", default="", help="count only the subagents this session started")
     rt.add_argument("--json", action="store_true")
+    rt.add_argument("--explain", action="store_true",
+                    help="print what routing does in this folder, in three short lines, and nothing else")
+    lv = sub.add_parser("live", help="this chat's board: the agents the router saw, the model each ran on, the "
+                                     "tokens each used, and the estimated saving so far (list prices, not a bill)")
+    lv.add_argument("--session", default="", help="the chat's session id (default: the newest one in the hook's log)")
+    lv.add_argument("--transcript", type=pathlib.Path, help="the chat's own record file (default: found by --session)")
+    lv.add_argument("--projects-dir", type=pathlib.Path,
+                    help="transcript folder; default: this folder's under ~/.claude/projects")
+    lv.add_argument("--no-cache", action="store_true", help="read everything again and keep nothing")
+    lv.add_argument("--json", action="store_true")
     sub.add_parser("check-env", help="settings on this machine that would override the choice")
     rc = sub.add_parser("record", help="add a finished task's outcome to the log")
     rc.add_argument("task", help="the task file or owner/repo#N")
@@ -2722,7 +3699,13 @@ def main(argv: List[str]) -> int:
     except ValueError as e:
         bad = (f"{getattr(e, 'path', None) or a.config or PROJECT_CONFIG} is not valid JSON ({e}). Subagents are not "
                "routed until it is fixed; delete the file to go back to the built-in rules.")
-        print(json.dumps({"error": bad}) if getattr(a, "json", False) and a.cmd == "routing" else bad)
+        if getattr(a, "json", False) and a.cmd in ("routing", "live"):
+            try:    # the row still needs its name to say that it is not working; the shipped rules have it
+                name = str(json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8"))["band"]["name"])
+            except (OSError, ValueError, KeyError, TypeError):
+                name = "The router"
+            bad = json.dumps({"error": bad, "words": {"broken": f"{name} is not working."}})
+        print(bad)
         return 2
     log = pathlib.Path(cfg["log"])
 
@@ -2743,8 +3726,31 @@ def main(argv: List[str]) -> int:
         project = a.config or here / PROJECT_CONFIG
         ok, said = set_routing(here, a.switch == "on", project) if a.switch else (True, [])
         st = routing_state(here, project, session=a.session)
-        print(json.dumps({**st, "ok": ok, "problem": " ".join(said)}) if a.json else "\n".join(said + routing_lines(st)))
+        if a.explain:
+            print("\n".join(said + explain_lines(st, cfg)))
+        elif a.json:
+            switched = bool(a.switch) and ok and st["can_switch"] and st["on"] == (a.switch == "on")
+            print(json.dumps(routing_answer(st, cfg, routing_said(st) if switched else "", ok, " ".join(said))))
+        else:
+            print("\n".join(said + routing_lines(st)))
         return 0 if ok else 1
+    if a.cmd == "live":
+        here = pathlib.Path.cwd()
+        try:
+            ans = live_answer(here, cfg, a.config or here / PROJECT_CONFIG, a.session, a.transcript, a.projects_dir,
+                              use_cache=not a.no_cache)
+        except Exception as e:  # noqa: BLE001  a board that cannot be read says so in one line, never a traceback
+            bad = f"The board could not be read ({type(e).__name__}: {e})."
+            print(json.dumps({"error": bad}) if a.json else bad)
+            return 2
+        try:
+            text = json.dumps(ans) if a.json else "\n".join(live_lines(ans["board"]))
+        except Exception as e:  # noqa: BLE001
+            bad = f"The board could not be drawn ({type(e).__name__}: {e})."
+            print(json.dumps({"error": bad}) if a.json else bad)
+            return 2
+        print(text) if a.json else say(text)
+        return 0
     if a.cmd == "share":
         ok, lines = share(pathlib.Path.cwd(), a.remove)
         print("\n".join(lines))

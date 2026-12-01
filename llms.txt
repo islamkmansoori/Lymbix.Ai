@@ -1,16 +1,18 @@
-# model-effort-router
+# Lymbix
+
+Formerly model-effort-router (renamed on 30 November 2026; the old repository address forwards here). An install under the old name moves to the new one by itself when Claude Code next refreshes the marketplace (the catalog's rename map); it then reads `lymbix-ai@model-effort-router`.
 
 > A Claude Code plugin that chooses the Claude model (Sonnet or Opus) and reasoning effort (medium, high, xhigh) for each task and each subagent automatically, from the task text, its labels and the repository, and checks the rules on a public SWE-bench Verified benchmark. Standard-library Python 3.9+, MIT licence, no dependencies.
 
 Use it when: deciding which Claude model or effort a Claude Code subagent or worker should use; cutting Claude Code cost without losing solved tasks; routing GitHub issues, stories or prompts to Sonnet or Opus; finding out why a subagent ignores the effort you set (CLAUDE_CODE_EFFORT_LEVEL overrides it).
 
 Key facts:
-- Install, one line in a terminal: `claude plugin install model-effort-router --marketplace islamkmansoori/model-effort-router`. Nothing to configure: every subagent is routed from then on with the built-in rules. Inside Claude Code: `/plugin marketplace add islamkmansoori/model-effort-router` then `/plugin install model-effort-router@model-effort-router`.
-- Check it works: ask Claude "is the model router working?" (runs `router.py status`). The skill is `/model-effort-router:route-task`.
+- Install, one line in a terminal: `claude plugin install lymbix-ai --marketplace islamkmansoori/Lymbix.Ai`. Nothing to configure: every subagent is routed from then on with the built-in rules. Inside Claude Code: `/plugin marketplace add islamkmansoori/Lymbix.Ai` then `/plugin install lymbix-ai@lymbix-ai`.
+- Check it works: ask Claude "is the model router working?" (runs `router.py status`). The skill is `/lymbix-ai:route-task`.
 - A whole team with nothing to install: `router.py share` puts a copy of the router and its hooks into the project (`.claude/model-effort-router/`, `.claude/settings.json`); once committed, everyone who starts Claude Code in the project is routed. No plugin, no marketplace.
-- Automatic updates: add `"autoUpdate": true` next to the marketplace's `source` in Claude Code settings (`extraKnownMarketplaces.model-effort-router`), or switch it on in `/plugin`, Marketplaces. Needs Python 3.9+; a missing Python is reported at session start.
+- Automatic updates: add `"autoUpdate": true` next to the marketplace's `source` in Claude Code settings (`extraKnownMarketplaces.lymbix`), or switch it on in `/plugin`, Marketplaces. Needs Python 3.9+; a missing Python is reported at session start.
 - `router.py link` routes subagents in every project on the machine (one copy at `~/.model-effort-router`, two hooks in the user's Claude Code settings, or nothing when the plugin is on for the whole machine) and gives Codex and Antigravity a guided rule and a skill, and the tools that read `~/.agents/skills` the skill; it shows a plan, writes only with `--apply`, and `link --remove` takes out what it wrote. Outside Claude Code it is advice, not automatic; the ChatGPT app and Perplexity cannot be linked. `score --tool codex` gives the choice on that tool's own ladder.
-- A row above the prompt box in Claude Code says `Automatic routing: on` with a `Turn off` button; `/routing off` and `router.py routing off` do the same. The switch is one person's, in one folder (`.claude/model-router.local.json`, kept out of git); off means subagents run on the session's own model and effort. Since 0.11.0.
+- In Claude Code it shows as one small status line above the prompt box (`● Auto model: On · est. +$0.31 ▲ · /routing`, with a dot that moves: breathing while routing is on, turning while agents work); `/routing` opens it into a row, and `Close` or `/routing close` shuts it. The row holds a picker that reads `Lymbix: On (agents only)`, with `Off` as its other choice; a `What is this?` button that explains in three lines that only agents (subagents) are routed and the main chat keeps the model the person picked; a `Live` button that opens a board of this chat's agents (task, model, tokens, estimated saving); and a link to the project. `/routing off`, `/routing help`, `/routing live` and `router.py routing off`, `routing --explain`, `live` do the same. The switch is one person's, in one folder (`.claude/model-router.local.json`, kept out of git); off means subagents run on the session's own model and effort. Every dollar figure is an estimate at API list prices and is marked `est.`; no percent and no "tokens saved" is shown. The row since 0.11.0, this form since 0.12.0.
 - A PreToolUse hook sets `model` and `effort` on every Agent tool call that does not name them (verified live).
 - Explicit `**Critical:**` and `**Risk:**` lines, labels and configured paths raise the model; a risk or a critical part guessed from words never does.
 - `router.py cause` reads failing output and says whose failure it was: the worker (a wrong change), the environment (missing module, full disk, port, rate limit) or the task (ambiguous, needs a decision). Only a worker failure earns a stronger model; the same failure on two models stops the climb; after two retries it says to ask a person.
@@ -20,21 +22,21 @@ Key facts:
 - Benchmark (21 SWE-bench Verified tasks, 84 runs): starting on Sonnet medium and jumping to Opus high on failure solved 20/21 for 13% less than always using Opus high; Opus xhigh solved nothing Opus high did not; raw issue text did not predict difficulty well, and neither did a four-tier keyword scorer ($4.21 against $4.01 for starting cheap).
 - Optional assessor: one Haiku call estimates size and files for vague tasks (under a cent per task).
 - `router.py savings` estimates what model choice saved from Claude Code's own usage records; on a real 18-day multi-agent project, mixing models saved about 29% against all-Opus.
-- No telemetry: nothing about code or usage is sent anywhere. `router.py report` prints a short anonymous summary (totals only; the router's own choices kept apart from all model choice) and a link to post it in the repository's Discussions if the user chooses. Posted reports are added up at https://github.com/islamkmansoori/model-effort-router/blob/community-data/SAVINGS.md (self-reported, not verified).
+- No telemetry: nothing about code or usage is sent anywhere. `router.py report` prints a short anonymous summary (totals only; the router's own choices kept apart from all model choice) and a link to post it in the repository's Discussions if the user chooses. Posted reports are added up at https://github.com/islamkmansoori/Lymbix.Ai/blob/community-data/SAVINGS.md (self-reported, not verified).
 - Outcome log with suggested rule changes; benchmark compares fixed rungs, climbing, the router and the hindsight optimum, tuned on one half of the tasks and tested on the other.
 
 The repository also publishes `routing_tools/`: the routing and token-optimisation code of an earlier AI engineering project by the same author as a standalone tool: a four-tier story complexity scorer, a request classifier (model or local tool), a fast/balanced/premium model router, a loop guard, a token and cost logger, retry analytics, classifier feedback and a prompt cache. Apache-2.0.
 
 ## Docs
-- [README](https://github.com/islamkmansoori/model-effort-router/blob/main/README.md): install, how it decides, FAQ, results
-- [Benchmark method](https://github.com/islamkmansoori/model-effort-router/blob/main/bench/README.md)
-- [Benchmark results](https://github.com/islamkmansoori/model-effort-router/blob/main/bench/results/REPORT.md)
-- [Skill instructions](https://github.com/islamkmansoori/model-effort-router/blob/main/skills/route-task/SKILL.md)
-- [routing tools](https://github.com/islamkmansoori/model-effort-router/blob/main/routing_tools/README.md): the original routing code as a standalone tool
-- [Default rules](https://github.com/islamkmansoori/model-effort-router/blob/main/config/default.json)
+- [README](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/README.md): install, how it decides, FAQ, results
+- [Benchmark method](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/bench/README.md)
+- [Benchmark results](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/bench/results/REPORT.md)
+- [Skill instructions](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/skills/route-task/SKILL.md)
+- [routing tools](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/routing_tools/README.md): the original routing code as a standalone tool
+- [Default rules](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/config/default.json)
 
 ## Optional
-- [Real-project case study](https://github.com/islamkmansoori/model-effort-router/blob/main/docs/case-study.md)
-- [Related-projects research](https://github.com/islamkmansoori/model-effort-router/blob/main/docs/research/related-repositories.md): what other model pickers do and do not do, and what weighs against this project's own claims. Done by Claude Fable 5.2 on 26 November 2026 at the author's request; not checked by a person.
-- [Changelog](https://github.com/islamkmansoori/model-effort-router/blob/main/CHANGELOG.md)
-- [Raw runs](https://github.com/islamkmansoori/model-effort-router/blob/main/bench/results/runs.jsonl)
+- [Real-project case study](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/docs/case-study.md)
+- [Related-projects research](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/docs/research/related-repositories.md): what other model pickers do and do not do, and what weighs against this project's own claims. Done by Claude Fable 5.2 on 26 November 2026 at the author's request; not checked by a person.
+- [Changelog](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/CHANGELOG.md)
+- [Raw runs](https://github.com/islamkmansoori/Lymbix.Ai/blob/main/bench/results/runs.jsonl)

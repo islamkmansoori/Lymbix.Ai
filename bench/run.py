@@ -488,7 +488,7 @@ def md_to_html(lines: List[str]) -> str:
         s = h.escape(s)
         s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
         s = re.sub(r"`(.+?)`", r"<code>\1</code>", s)
-        return re.sub(r"\[(.+?)\]\((.+?)\)", lambda m: f'<a href="https://github.com/islamkmansoori/model-effort-router/blob/main/{m.group(2)}">{m.group(1)}</a>', s)
+        return re.sub(r"\[(.+?)\]\((.+?)\)", lambda m: f'<a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/{m.group(2)}">{m.group(1)}</a>', s)
 
     out: List[str] = []
     table: List[List[str]] = []
