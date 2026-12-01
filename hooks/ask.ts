@@ -3,7 +3,7 @@
 // Nothing in this file decides or words anything, except the one sentence shown when no Python answers.
 import type { EngineInterface } from 'claude-code'
 
-import type { Live, Pulse, Routing } from '../types'
+import type { Chips, Live, Pulse, Routing } from '../types'
 import { getRow, keepLive, keepRouting, keepTrouble } from './state'
 
 const PYTHONS: readonly (readonly string[])[] = [['python3'], ['python'], ['py', '-3']]
@@ -44,6 +44,33 @@ const isPulse = (value: unknown): value is Pulse =>
   value.lines.every(one => typeof one === 'string') &&
   typeof value.ms === 'number' &&
   typeof value.for_ms === 'number'
+
+const isChip = (value: unknown) => isRecord(value) && typeof value.text === 'string' && typeof value.tone === 'string'
+
+const isMarks = (value: unknown) => Array.isArray(value) && value.every(one => typeof one === 'string')
+
+// Whether `chips` of either answer is well formed: the two chips (the second may be null), marks as arrays of
+// strings, and two numbers.
+const isChips = (value: unknown): value is Chips =>
+  isRecord(value) &&
+  isChip(value.main) &&
+  (value.agents === null || isChip(value.agents)) &&
+  Array.isArray(value.frames) &&
+  value.frames.every(isMarks) &&
+  isMarks(value.steady) &&
+  typeof value.ms === 'number' &&
+  typeof value.for_ms === 'number'
+
+// The routing answer as it is kept: `chips` that is not well formed is left out, and the rest stays.
+const tidy = (answer: Routing): Routing => {
+  if (answer.chips === undefined || isChips(answer.chips)) {
+    return answer
+  }
+
+  const { chips: _left, ...rest } = answer
+
+  return rest
+}
 
 // The label the router sent with its reason, when it sent one.
 const labelOf = (answer: Record<string, unknown>) =>
@@ -125,9 +152,11 @@ export async function askRouting($: EngineInterface, change?: string) {
   const answer = parse(await run($, ['routing', ...(change === undefined ? [] : [change]), '--json', ...at.session]))
 
   if (isRouting(answer)) {
-    await keepRouting($, answer)
+    const kept = tidy(answer)
 
-    return { answer, trouble: '' }
+    await keepRouting($, kept)
+
+    return { answer: kept, trouble: '' }
   }
 
   if (isRecord(answer) && typeof answer.error === 'string') {
@@ -146,13 +175,14 @@ export async function askLive($: EngineInterface) {
   const answer = parse(await run($, ['live', '--json', ...at.session, ...at.transcript]))
 
   if (isRecord(answer) && isRouting(answer.routing) && isBoard(answer.board)) {
-    await keepRouting($, answer.routing)
+    await keepRouting($, tidy(answer.routing))
     await keepLive($, {
       ticker: isRecord(answer.ticker) ? (answer.ticker as Live['ticker']) : null,
       board: answer.board,
       refresh_ms: typeof answer.refresh_ms === 'number' ? answer.refresh_ms : 0,
       ...(typeof answer.line === 'string' ? { line: answer.line } : {}),
       ...(isPulse(answer.pulse) ? { pulse: answer.pulse } : {}),
+      ...(isChips(answer.chips) ? { chips: answer.chips } : {}),
     })
 
     return typeof answer.refresh_ms === 'number' ? answer.refresh_ms : 0

@@ -51,7 +51,7 @@ const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: fals
 const TURN_END = { answer: 'done', durationMs: 1, isAborted: false, turnId: 'T1', reason: 'answer' } as const
 
 // The figure the router puts in the row, or none.
-type Figure = { text: string; tone: string; arrow: string; arrow_tone: string } | null
+type Figure = { text: string; tone: string; arrow: string; arrow_tone: string; estimate?: boolean } | null
 
 // Whether anything of the row is in a drawing: its buttons, its picker, its link or its words.
 const hasRow = async (ui: { find: (query: { type: string; text?: RegExp }) => Promise<unknown> }) => {
@@ -90,6 +90,7 @@ const engine = (on: On, first: Record<string, unknown> = {}) => {
     said: '',
     problem: '',
     figure: null as Figure,
+    chips: null as unknown, // the small row's buttons and marks, as the board sends them (none: left out)
   }
   const clock = mock.clock(on) // moves only when a test moves it, so no timer of the module runs unasked
 
@@ -140,6 +141,7 @@ const engine = (on: On, first: Record<string, unknown> = {}) => {
     complete: true,
     routing: routing(),
     ticker: world.figure,
+    ...(world.chips === null ? {} : { chips: world.chips }),
     // the router's own one-line form of the row, with the figure when there is one
     line: world.isOn
       ? `● Auto model: On · ${world.figure ? `${world.figure.text}${world.figure.arrow ? ` ${world.figure.arrow}` : ''}` : 'agents only'} · /routing`
@@ -751,4 +753,233 @@ test('a helper call is passed on as it came, and its answer comes back as it was
 
   expect(fine).toEqual({ result: { status: 'completed' } })
   expect(broken).toEqual({ result: { status: 'completed' } })
+})
+
+// The small row (`band` is `compact`): two buttons and the figure, in the router's words and marks.
+const CHIPS_IDLE = {
+  main: { text: 'Auto model: On', tone: 'good' },
+  agents: { text: '17 agents', tone: 'plain' },
+  frames: [
+    ['●', '○'],
+    ['◉', '○'],
+    ['○', '○'],
+    ['◉', '○'],
+  ],
+  steady: ['●', '○'],
+  ms: 700,
+  for_ms: 0,
+}
+const CHIPS_WORK = {
+  ...CHIPS_IDLE,
+  agents: { text: '2 agents working', tone: 'good' },
+  frames: [
+    ['●', '◐'],
+    ['◉', '◓'],
+    ['○', '◑'],
+    ['◉', '◒'],
+  ],
+  ms: 300,
+  for_ms: 9000,
+}
+const ESTIMATE = { text: 'est. +$0.42', tone: 'good', arrow: '▲', arrow_tone: 'good', estimate: true }
+
+// The small row's two parts are Buttons on every surface but VS Code, where they are filled bubbles with a link.
+const HREFS = { open: 'http://lymbix/row', agents: 'http://lymbix/live-board' }
+type Finder = {
+  find: (q: { type: string; key?: string; text?: string | RegExp }) => Promise<{ text?: string; props: Record<string, any> } | undefined>
+  findAll: (q: { type: string }) => Promise<{ text?: string; props: Record<string, any> }[]>
+  press: (t: { key: string; link?: { href: string } }) => Promise<unknown>
+}
+// Whether the part is drawn, whichever way the surface draws it.
+const hasPart = async (ui: Finder, surface: string, key: 'open' | 'agents') =>
+  (await ui.find({ type: surface === 'vscode' ? 'Markdown' : 'Button', key })) !== undefined
+// The part's words (with its mark in front on a Button, whose label carries both).
+const partText = async (ui: Finder, surface: string, key: 'open' | 'agents') =>
+  surface === 'vscode'
+    ? (await ui.find({ type: 'Markdown', key }))?.props.text
+    : (await ui.find({ type: 'Button', key }))?.props.label
+const pressPart = (ui: Finder, surface: string, key: 'open' | 'agents') =>
+  surface === 'vscode' ? ui.press({ key, link: { href: HREFS[key] } }) : ui.press({ key })
+
+test('compact: two buttons and the figure in the router\'s words on every surface; no status text', async ($, on) => {
+  const { calls, lines, world, clock } = engine(on, { band: 'compact', chips: CHIPS_IDLE })
+
+  world.chips = CHIPS_IDLE
+  world.figure = ESTIMATE
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    if (surface === 'vscode') {
+      // two filled bubbles, each a mark and a text link; no Button
+      expect(await ui.find({ type: 'Button' }), surface).toBeUndefined()
+      expect(await partText(ui, surface, 'open'), surface).toBe(`[Auto model: On](${HREFS.open})`)
+      expect(await partText(ui, surface, 'agents'), surface).toBe(`[17 agents](${HREFS.agents})`)
+
+      const boxes = (await ui.findAll({ type: 'Box' })).filter(one => one.props.backgroundColor === '#8080802e')
+
+      expect(boxes.length, surface).toBe(2)
+      expect(boxes.every(one => one.props.borderStyle === 'round' && one.props.borderColor === '#00000000'), surface).toBe(true)
+
+      const good = await ui.find({ type: 'Text', text: '●' })
+      const plain = await ui.find({ type: 'Text', text: '○' })
+
+      expect([good?.props.color, good?.props.dimColor], surface).toEqual(['#89d185', undefined]) // tone good
+      expect([plain?.props.color, plain?.props.dimColor], surface).toEqual(['inactive', true]) // tone plain
+    } else {
+      const open = await ui.find({ type: 'Button', key: 'open' })
+      const agents = await ui.find({ type: 'Button', key: 'agents' })
+
+      expect([open?.props.label, open?.props.dimColor], surface).toEqual(['● Auto model: On', true])
+      expect([agents?.props.label, agents?.props.dimColor], surface).toEqual(['○ 17 agents', true])
+      expect(await ui.find({ type: 'Text', text: '●' }), surface).toBeDefined() // the mark in the tone's color
+    }
+
+    expect(await ui.find({ type: 'Text', text: 'est. +$0.42' }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '▲' }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Select' }), surface).toBeUndefined()
+    expect(await ui.find({ type: 'Link' }), surface).toBeUndefined()
+    await ui.unmount()
+  }
+
+  expect(calls.length).toBe(1) // drawing asks nothing
+  expect(lines.filter(one => one !== undefined)).toEqual([]) // no status text, ever
+})
+
+test('compact: no agents button where the router sends none; no figure unless it is an estimate', async ($, on) => {
+  const { world, clock } = engine(on, { band: 'compact' })
+
+  world.chips = { ...CHIPS_IDLE, agents: null, frames: [], steady: ['○', ''], main: { text: 'Auto model: Off', tone: 'plain' } }
+  world.figure = { ...ESTIMATE, estimate: false }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  expect((await ui.find({ type: 'Button', key: 'open' }))?.props.label).toBe('○ Auto model: Off')
+  expect(await ui.find({ type: 'Button', key: 'agents' })).toBeUndefined()
+
+  const vs = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await hasPart(vs, 'vscode', 'agents')).toBe(false)
+  await vs.unmount()
+  expect(await ui.find({ type: 'Text', text: 'est. +$0.42' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('compact: with no chips at all one button carries the router\'s name', async ($, on) => {
+  const { clock } = engine(on, { band: 'compact' })
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  for (const surface of ['terminal', 'vscode'] as const) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    expect(await partText(ui, surface, 'open'), surface).toBe(surface === 'vscode' ? `[Lymbix](${HREFS.open})` : 'Lymbix')
+    expect(await hasPart(ui, surface, 'agents'), surface).toBe(false)
+    await ui.unmount()
+  }
+})
+
+test('compact: a press on the first button opens the row and asks again, on the second opens the board, and Close brings the small row back', async ($, on) => {
+  const { calls, world, clock } = engine(on, { band: 'compact' })
+
+  world.chips = CHIPS_IDLE
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const before = calls.length
+
+    await pressPart(ui, surface, 'open')
+    await clock.settle()
+    expect(calls.length, surface).toBe(before + 1) // the router is asked again
+    expect(await hasPart(ui, surface, 'agents'), surface).toBe(false) // the whole row is drawn
+    expect((await ui.find({ type: 'Button', key: 'close' }))?.text, surface).toBe('Close')
+    expect(await hasRow(ui), surface).toBe(true)
+
+    await ui.press({ key: 'close' })
+    await clock.settle()
+    expect(await hasPart(ui, surface, 'open'), surface).toBe(true)
+    expect(await ui.find({ type: 'Button', key: 'help' }), surface).toBeUndefined()
+
+    await pressPart(ui, surface, 'agents')
+    await clock.settle()
+    expect(await ui.find({ type: 'Text', text: /^Live/ }), surface).toBeDefined() // the board is open under the row
+    expect(await ui.find({ type: 'Button', key: 'live' }), surface).toBeDefined()
+    await ui.press({ key: 'close' })
+    await clock.settle()
+    expect(await hasPart(ui, surface, 'open'), surface).toBe(true)
+    await ui.unmount()
+  }
+})
+
+test('compact: /routing opens the row and /routing close shuts it to the small row; the line form still sets its status text', async ($, on) => {
+  const { lines, world, clock } = engine(on, { band: 'compact' })
+
+  world.chips = CHIPS_IDLE
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await hasPart(ui, 'vscode', 'open')).toBe(true)
+  await $.command.run({ command: 'routing', args: '', ...TYPED })
+  await clock.settle()
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeDefined()
+  await $.command.run({ command: 'routing', args: 'close', ...TYPED })
+  await clock.settle()
+  expect(await hasPart(ui, 'vscode', 'open')).toBe(true)
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
+  expect(lines.filter(one => one !== undefined)).toEqual([])
+  await ui.unmount()
+})
+
+test('the line form still sets its status text and draws no row', async ($, on) => {
+  const { lines, clock } = engine(on, { band: 'line' })
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(lines.at(-1)).toBe('● Auto model: On · agents only · /routing')
+  expect(await hasRow(ui)).toBe(false)
+  await ui.unmount()
+})
+
+test('an ill-formed chips answer is left out and the rest of the row is drawn', async ($, on) => {
+  const { clock } = engine(on, { band: 'compact', chips: { main: 'nope' } })
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await partText(ui, 'vscode', 'open')).toBe(`[Lymbix](${HREFS.open})`)
+  await ui.unmount()
+})
+
+test('compact on VS Code: words with markdown characters are escaped in the link, and the link press reaches the plugin', async ($, on) => {
+  const { world, clock, calls } = engine(on, { band: 'compact' })
+
+  world.chips = { ...CHIPS_IDLE, main: { text: 'a_b [c] `d` <e> *f* \\g', tone: 'good' } }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await partText(ui, 'vscode', 'open')).toBe(
+    '[a\\_b \\[c\\] \\`d\\` \\<e\\> \\*f\\* \\\\g](' + HREFS.open + ')',
+  )
+
+  const before = calls.length
+
+  await ui.press({ key: 'open', link: { href: HREFS.open } })
+  await clock.settle()
+  expect(calls.length).toBe(before + 1)
+  await ui.unmount()
 })

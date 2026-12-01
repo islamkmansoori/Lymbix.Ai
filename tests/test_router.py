@@ -1504,7 +1504,7 @@ def main() -> int:
     st2 = router.routing_state(sw, env=quiet, session="one")
     check(ok2 and not local.exists() and '"model"' in out2 and st2["on"] and st2["where"] == "default"
           and st2["count"] == 1 and st2["last"] and st2["last"]["chosen"] == "sonnet/medium"
-          and router.routing_state(sw, env=quiet, session="another")["count"] == 0 and st2["band"] == "line"
+          and router.routing_state(sw, env=quiet, session="another")["count"] == 0 and st2["band"] == "compact"
           and st2["home"] == "https://github.com/" + router.HOME_REPO and st2["name"] == "Lymbix",
           "`routing on` removes the switch, the hook routes again, and the state names this session's last choice", st2)
 
@@ -1630,7 +1630,7 @@ def main() -> int:
           and set().union(*cmds_named.values()) <= {"routing", "live"} and any("routing" in v for v in cmds_named.values())
           and any("scripts/router.py" in text for text in band_files.values())
           and not any("route_agent" in text for text in band_files.values())
-          and not any(words_banned.values()) and CFG["band"]["show"] == "line",
+          and not any(words_banned.values()) and CFG["band"]["show"] == "compact",
           "hooks.json names the band module beside the two command hooks; the module's files ask only `routing` and "
           "`live`, and hold no model name, no dollar field and no number formatting",
           ({k: sorted(v) for k, v in cmds_named.items()}, {k: v for k, v in words_banned.items() if v}))
@@ -2234,7 +2234,7 @@ def main() -> int:
     check(router.status_line(True, None) == f"\u25cf Auto model: On {D} agents only {D} /routing"
           and router.status_line(False, None) == f"\u25cb Auto model: Off {D} /routing"
           and router.status_line(True, up) == f"\u25cf Auto model: On {D} est. +$0.31 \u25b2 {D} /routing"
-          and ra["line"] == f"\u25cf Auto model: On {D} agents only {D} /routing" and ra["band"] == "line" and ra["words"]["close"] == "Close"
+          and ra["line"] == f"\u25cf Auto model: On {D} agents only {D} /routing" and ra["band"] == "compact" and ra["words"]["close"] == "Close"
           and "/routing close" in ra["words"]["usage"] and rv1["line"].startswith(f"\u25cf Auto model: On {D} ") and " est. " in rv1["line"] and rv1["line"].endswith(f" {D} /routing"),
           "the row as one status line: the router's words, with the figure when there is one, and the word that opens the rest", (ra["line"], rv1["line"]))
 
@@ -2326,7 +2326,7 @@ def main() -> int:
     bad_cols = [dict(CFG, live=dict(CFG["live"], columns=c)) for c in ([{"key": "title"}], [{"key": "title", "width": None}], [1], [])]
     drawn = [router.live_lines(router.live_answer(rv_proj, c, session="sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["board"]) for c in bad_cols]
     check(all(router.live_rules(c)["columns"] == CFG["live"]["columns"] for c in bad_cols) and all(len(d) >= 4 for d in drawn)
-          and router.band_rules({"band": "never"}) == {} and router.routing_state(rv_proj, env=quiet)["band"] == "line",
+          and router.band_rules({"band": "never"}) == {} and router.routing_state(rv_proj, env=quiet)["band"] == "compact",
           "columns that cannot be drawn, or a `band` of the wrong kind, in someone's rules file: the shipped ones stand and nothing raises")
 
     out_dir = pathlib.Path(tempfile.mkdtemp(prefix="live-outside-")).resolve()
@@ -2350,6 +2350,46 @@ def main() -> int:
           and healed2["complete"] and isinstance(json.loads(rv_cache.read_text(encoding="utf-8"))["sessions"]["sess-r"]["main"]["at"], int),
           "a kept file with a wrong value inside is dropped and the chat is read afresh, once")
 
+    # the two small buttons (`band.show` is `compact`): the chips of both answers
+    IDLE_, WORK_ = router.IDLE_MARKS, router.WORK_MARKS
+    rc_tone_on = router.routing_chips({"on": True})["main"]["tone"]
+    rc_tone_off = router.routing_chips({"on": False})["main"]["tone"]
+    c_on, c_off = pu_ref["chips"], pu_off["chips"]
+    c_idle, c_unread = pu_idle["chips"], router.live_chips(True, 0, False, 0, CFG)
+    c_none = lv_none["chips"]
+    c_two = lv_one["chips"]
+    chip = lambda t, tone="plain": {"text": t, "tone": tone}
+    check(c_off == {"main": chip("Auto model: Off"), "agents": None, "frames": [], "steady": ["\u25cb", ""], "ms": 0, "for_ms": 0}
+          and c_idle == {"main": chip("Auto model: On", "good"), "agents": chip(f"{pu_idle['numbers']['total']['tasks']} agents"),
+                         "frames": [[m, "\u25cb"] for m in IDLE_], "steady": ["\u25cf", "\u25cb"], "ms": 700, "for_ms": 0}
+          and c_on == {"main": chip("Auto model: On", "good"), "agents": chip("1 agent working", "good"),
+                       "frames": [["\u25cf", m] for m in WORK_], "steady": ["\u25cf", "\u25d0"], "ms": 300, "for_ms": 9000}
+          and c_two["agents"] == chip("2 agents working", "good") and c_none["agents"]["text"] == "0 agents"
+          and c_unread["agents"] == chip("agents") and c_unread["frames"] == [[m, "\u25cb"] for m in IDLE_],
+          "the chips: off has one button and a still empty circle; ready has the agents count and a breathing dot; working has the "
+          "count of agents working (singular and plural) and a turning circle; records unread: `agents` with no number",
+          (c_off, c_idle, c_on, c_two, c_none, c_unread))
+    check(all(a_["chips"]["main"]["tone"] == "good" for a_ in (pu_ref, pu_idle, lv_one, lv_none))
+          and pu_off["chips"]["main"]["tone"] == "plain" and rc_tone_on == "good" and rc_tone_off == "plain",
+          "the main chip is `good` (green mark) while routing is on and `plain` (grey) while it is off, in both answers")
+    ticker_off = board_of(lv_proj, dict(CFG, band=dict(CFG["band"], ticker=False)), "sess-1", lv_tr, 120)["chips"]
+    still = [board_of(lv_proj, dict(CFG, band=dict(CFG["band"], pulse=False)), "sess-1", lv_tr, at_)["chips"] for at_ in (120, 420)]
+    still_off = router.live_chips(False, 0, True, 0, dict(CFG, band=dict(CFG["band"], pulse=False)))
+    check(ticker_off == c_on and still[0] == dict(c_on, frames=[], ms=0, for_ms=0) and still[1] == dict(c_idle, frames=[], ms=0, for_ms=0)
+          and still_off == c_off and pu_no_beat["line"] == pu_ref["line"] and pu_ref["pulse"]["ms"] == 300,
+          "the working count of the chips does not depend on `band.ticker`; `band.pulse` false leaves the steady marks and no motion", (ticker_off, still))
+    rc_on = router.routing_answer(router.routing_state(rv_proj, env=quiet), CFG)["chips"]
+    rc_off = router.routing_chips({"on": False})
+    check(rc_on == {"main": chip("Auto model: On", "good"), "agents": None, "frames": [], "steady": ["\u25cf", ""], "ms": 0, "for_ms": 0}
+          and rc_off == {"main": chip("Auto model: Off"), "agents": None, "frames": [], "steady": ["\u25cb", ""], "ms": 0, "for_ms": 0},
+          "`routing --json` prints small chips for the first draw: the main button from the switch alone, no agents button, no motion", (rc_on, rc_off))
+    check(CFG["band"]["show"] == "compact" and router.band_show({}) == "compact"
+          and all(router.band_show({"band": {"show": v}}) == v for v in ("compact", "line", "always", "when_off", "never"))
+          and all(router.band_show({"band": {"show": v}}) == "compact" for v in (5, None, ["line"], "sideways", True))
+          and router.band_show({"band": "never"}) == "compact"
+          and router.routing_state(rv_proj, env=quiet)["band"] == "compact",
+          "`band.show`: shipped `compact`; the five values stand; a missing value, one of the wrong kind or a `band` of the wrong kind gives `compact`")
+
     # the join between the two halves: every field the row's module declares for the router's two answers
     # (types/index.d.ts) is a field the router really prints, so a renamed field fails here and not on a screen
     decl = (ROOT / "types" / "index.d.ts").read_text(encoding="utf-8")
@@ -2372,9 +2412,16 @@ def main() -> int:
             "Column": set().union(*[declared("Column") - set(c) for c in full["board"]["columns"]])}
     pulse_decl = set(re.findall(r"(\w+)\??:", (re.search(r"^export type Pulse = \{(.*)\}\s*$", decl, re.M) or [None, ""])[1]))
     gaps["Pulse"] = pulse_decl - set(full["pulse"])
-    gaps["PulseIsOptionalOnLive"] = set() if re.search(r"^export type Live = \{[^\n]*\bpulse\?: Pulse", decl, re.M) else {"pulse"}
+    chips_decl = set(re.findall(r"^  (\w+)\??:", (re.search(r"^export type Chips = \{\n(.*?)^\}", decl, re.S | re.M) or [None, ""])[1], re.M))
+    chip_decl = set(re.findall(r"(\w+)\??:", (re.search(r"^export type Chip = \{(.*)\}\s*$", decl, re.M) or [None, ""])[1]))
+    gaps["Chips"] = chips_decl - set(full["chips"])
+    gaps["ChipsOnRouting"] = chips_decl - set(full["routing"]["chips"])
+    gaps["Chip"] = chip_decl - set(full["chips"]["main"]) if full["chips"]["main"] else chip_decl
+    gaps["ChipsOptionalOnBoth"] = set() if len(re.findall(r"\bchips\?: Chips", decl)) == 2 else {"chips"}
+    gaps["PulseIsOptionalOnLive"] = set() if re.search(r"^export type Live = \{[^}]*?\bpulse\?: Pulse", decl, re.M) else {"pulse"}
     sizes = {k: len(declared(k)) for k in gaps}
     sizes["Pulse"], sizes["PulseIsOptionalOnLive"] = len(pulse_decl), 1
+    sizes["Chips"], sizes["ChipsOnRouting"], sizes["Chip"], sizes["ChipsOptionalOnBoth"] = len(chips_decl), len(chips_decl), len(chip_decl), 1
     check(bool(with_rows) and all(sizes.values()) and sizes["Routing"] >= 15 and not any(gaps.values()),
           "every field the row's module declares for the router's answers is one the router prints (routing, words, "
           "live, board, line, column, figure)", {"missing": {k: sorted(v) for k, v in gaps.items() if v}, "declared": sizes})

@@ -17,7 +17,7 @@ let isAsking = false // a call is under way
 let isAskedAgain = false // something happened during it: one more call follows
 // Whether the board is open, as this copy of the module last set it; `null` until it has looked. A read of
 // `$.state` in a hook that is still running answers as the state stood when that hook first read it, and a
-// helper call's hook runs for minutes, so the timer is not decided from such a read.
+// agent call's hook runs for minutes, so the timer is not decided from such a read.
 let isShown: boolean | null = null
 
 export const colorOf = (tone: Tone | undefined) => (tone === undefined ? COLORS.plain : (COLORS[tone] ?? COLORS.plain))
@@ -34,7 +34,7 @@ export const leaveBoard = () => {
 }
 
 // Asks the router for the board once, however many callers ask while it answers, and then waits the router's
-// interval before the next asking, but only while the board is open or the status line has a heartbeat to keep. Never throws.
+// interval before the next asking, but only while the board is open or the row has a heartbeat to keep. Never throws.
 export async function refresh($: EngineInterface) {
   if (isAsking) {
     isAskedAgain = true
@@ -69,7 +69,7 @@ export async function refresh($: EngineInterface) {
   }
 }
 
-// A helper call has begun, and what it writes about itself is there a moment later: one asking follows after
+// An agent call has begun, and what it writes about itself is there a moment later: one asking follows after
 // the delay the router gave. Never throws.
 export async function refreshSoon($: EngineInterface) {
   try {
@@ -143,7 +143,7 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
     // A figure is never cut short: one wider than its column takes a second row instead.
     return <Text color={isGrey ? COLORS.plain : colorOf(line.tone)}>{column.key === 'saved' ? line.saved : ''}</Text>
   }
-  // A line with no words in it (the total, before any helper) takes no row.
+  // A line with no words in it (the total, before any agent) takes no row.
   const hasWords = (line: Line) => Boolean(line.title || line.model || line.tokens || line.saved)
   const draw = (line: Line) => (
     <Box columnGap={1}>

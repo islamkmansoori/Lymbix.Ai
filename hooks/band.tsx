@@ -1,8 +1,10 @@
-// The row above the prompt box in Claude Code. It says that routing is on for helpers only, shows what the
+// The row above the prompt box in Claude Code. It says that routing is on for agents only, shows what the
 // router estimates it saved in this chat, explains itself ("What is this?") and opens a live board ("Live").
 // `/routing`, `/routing off`, `/routing on`, `/routing help` and `/routing live` do the same from the keyboard.
-// By the rules' default (`band.show` is `line`) the row is one small status line while it is closed: `/routing`
-// opens it, and its Close button or `/routing close` shuts it again.
+// The router's rules say how it looks while it is closed (`band.show`): `compact`, the shipped default, is two
+// small buttons (the switch, and the agents, which opens the live board) and the figure; `line` is one small
+// status line; `always` is the whole row; `when_off` and `never` hide it. In `compact` and `line`, `/routing` opens
+// the whole row, and its Close button or `/routing close` shuts it to the small form again.
 //
 // This is the entry file: every hook is registered here, and what each one does is in the files beside it
 // (`state.ts` keeps, `ask.ts` asks, `row.tsx` and `board.tsx` draw). These files draw and ask. They hold no
@@ -73,13 +75,13 @@ export const register: Register = on => {
     const text = await routingText($, word === '' ? undefined : word)
 
     await refresh($)
-    // Where the row is one small status line while closed, the plain command opens it.
+    // Where the row is a small form while closed (`line` or `compact`), the plain command opens it.
     await openRow($)
 
     return { text }
   })
 
-  // A helper starts and ends: the board follows it. The call itself is passed on untouched, whatever happens here.
+  // An agent starts and ends: the board follows it. The call itself is passed on untouched, whatever happens here.
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
     void refreshSoon($)
 
@@ -90,7 +92,7 @@ export const register: Register = on => {
     return ran
   }).catch(($, e, next) => next(e))
 
-  // A turn ended: the helpers' numbers moved, and the switch may have been used from a terminal meanwhile.
+  // A turn ended: the agents' numbers moved, and the switch may have been used from a terminal meanwhile.
   on('turn.complete', async ($, e, next) => {
     void refresh($)
 

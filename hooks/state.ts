@@ -4,7 +4,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Timer } from 'claude-code'
 
-import type { BoardState, Live, Routing, RowState } from '../types'
+import type { BoardState, Chips, Live, Routing, RowState } from '../types'
 
 const NO_ROW: RowState = { answer: null, trouble: '', broken: '' }
 const NO_BOARD: BoardState = { answer: null, isStale: false }
@@ -12,6 +12,8 @@ const NO_BOARD: BoardState = { answer: null, isStale: false }
 const row = atom({ plugin: 'lymbix-ai', key: 'row' } as const, NO_ROW, { shape: 'row-1' })
 const board = atom({ plugin: 'lymbix-ai', key: 'board' } as const, NO_BOARD, { shape: 'board-1' })
 const open = atom({ plugin: 'lymbix-ai', key: 'open' } as const, '')
+// Which step of the small row's motion is drawn: an index into `chips.frames`, or -1 for the steady marks.
+const step = atom({ plugin: 'lymbix-ai', key: 'beat' } as const, -1)
 
 // What is open, as this copy of the module last wrote it; `null` until it has. A read of `$.state` in a hook that
 // is still running (an agent call's hook runs for minutes) answers as the state stood when that hook first read
@@ -34,16 +36,21 @@ const isSame = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(
 
 // All of it at once, for the drawing: each read here is what draws the row again after a write.
 export async function see($: EngineInterface) {
-  const [nowRow, nowBoard, nowOpen] = await Promise.all([read($, row), read($, board), read($, open)])
+  const [nowRow, nowBoard, nowOpen, nowStep] = await Promise.all([
+    read($, row),
+    read($, board),
+    read($, open),
+    read($, step),
+  ])
 
-  return { row: nowRow, board: nowBoard, open: nowOpen }
+  return { row: nowRow, board: nowBoard, open: nowOpen, beat: nowStep }
 }
 
 export async function getRow($: EngineInterface) {
   return read($, row)
 }
 
-// The heartbeat of the status line. It lives in module variables, not in `$.state`: a read of `$.state` inside a
+// The heartbeat of the status line and of the small row's marks. It lives in module variables, not in `$.state`: a read of `$.state` inside a
 // hook that is still running answers as the state stood when that hook began, so the timer is never decided from one.
 let pulseTimer: Timer | null = null // the beat, while the line is shown with frames to cycle
 let frames: readonly string[] = [] // the line once per beat, as the router gave them
@@ -52,6 +59,19 @@ let frameLimit = 0 // how long the motion may go on without a new answer, in mil
 let frameAt = 0 // which frame is shown
 let beats = 0 // beats since the last good answer: counted, never timed with a wall clock
 let steady = '' // the plain line, shown whenever the beat stops
+// The small row (`band` is `compact`) moves the same way, but a beat writes a step number instead of a status text.
+let chipFrames: readonly (readonly string[])[] = [] // the two marks once per beat, as the router gave them
+let isCompactBeat = false // the beat in motion is the small row's
+// The step last written to the `beat` atom, as this copy of the module wrote it. A value that has not changed is
+// never written: every write of a value the row read draws the row again.
+let stepNow = -1
+
+async function writeStep($: EngineInterface, value: number) {
+  if (value !== stepNow) {
+    stepNow = value
+    await update($, step, () => value)
+  }
+}
 
 function setStatus($: EngineInterface, text: string | undefined) {
   try {
@@ -65,6 +85,8 @@ const stopPulse = () => {
   pulseTimer?.cancel()
   pulseTimer = null
   frames = []
+  chipFrames = []
+  isCompactBeat = false
   frameAt = 0
 }
 
@@ -74,15 +96,29 @@ export async function beat($: EngineInterface) {
   try {
     beats += 1
 
-    if (frames.length < 2 || (frameLimit > 0 && beats * frameMs > frameLimit)) {
+    const count = isCompactBeat ? chipFrames.length : frames.length
+
+    if (count < 2 || (frameLimit > 0 && beats * frameMs > frameLimit)) {
+      const wasCompact = isCompactBeat
+
       stopPulse()
-      setStatus($, steady)
+
+      if (wasCompact) {
+        await writeStep($, -1)
+      } else {
+        setStatus($, steady)
+      }
 
       return
     }
 
-    frameAt = (frameAt + 1) % frames.length
-    setStatus($, frames[frameAt])
+    frameAt = (frameAt + 1) % count
+
+    if (isCompactBeat) {
+      await writeStep($, frameAt)
+    } else {
+      setStatus($, frames[frameAt])
+    }
   } catch {
     // the line stays as it was
   }
@@ -90,47 +126,80 @@ export async function beat($: EngineInterface) {
 
 // Where the rules make the row one small status line (`band` is `line`), that line is shown while nothing is
 // open, in the router's own words: the board's line when it has one (it carries the figure), else the switch's.
-// With anything open the row itself is drawn, and the line is taken away. While the router's answer carries more
-// than one frame of the line (a breathing dot, or a turning circle while an agent works), the frames are cycled on
-// the clock; the motion stops, and the plain line stands, when the answer has none, the row opens or hides, the board is old, or no new answer comes
+// Where they make it two small buttons (`band` is `compact`), no status line is set; the buttons are drawn, and
+// the motion of their marks is a step number kept in `$.state`. With anything open the row itself is drawn, and the
+// line is taken away. While the router's answer carries more than one frame (a breathing dot, or a turning circle
+// while an agent works), the frames are cycled on the clock; the motion stops, and the plain line (or the steady
+// marks) stands, when the answer has none, the row opens or hides, the board is old, or no new answer comes
 // within the time the router named. Never throws.
 export async function showLine($: EngineInterface) {
   try {
     const [nowRow, nowBoard, nowOpen] = await Promise.all([read($, row), read($, board), whatIsOpen($)])
     const answer = nowRow.answer
     const isLine = answer !== null && answer.band === 'line' && nowOpen === ''
+    const isCompact = answer !== null && answer.band === 'compact' && nowOpen === ''
     const text = isLine ? ((nowBoard.isStale ? undefined : nowBoard.answer?.line) ?? answer.line) : undefined
+    const chips: Chips | undefined = isCompact
+      ? ((nowBoard.isStale ? undefined : nowBoard.answer?.chips) ?? answer.chips)
+      : undefined
     const pulse = isLine && !nowBoard.isStale ? nowBoard.answer?.pulse : undefined
-    const next = pulse !== undefined && pulse.lines.length > 1 && pulse.ms > 0 ? pulse : undefined
+    const moving = isCompact
+      ? chips !== undefined && !nowBoard.isStale && chips.frames.length > 1 && chips.ms > 0
+        ? { ms: chips.ms, for_ms: chips.for_ms }
+        : undefined
+      : pulse !== undefined && pulse.lines.length > 1 && pulse.ms > 0
+        ? { ms: pulse.ms, for_ms: pulse.for_ms }
+        : undefined
+    const nextFrames = isCompact ? chips?.frames : pulse?.lines
 
     steady = text ?? ''
 
-    if (next === undefined) {
+    if (moving === undefined || nextFrames === undefined) {
       stopPulse()
-      setStatus($, text)
+
+      setStatus($, text) // `undefined` in the small row's form: it sets no status text
+      await writeStep($, -1)
 
       return
     }
 
-    frameLimit = next.for_ms
+    frameLimit = moving.for_ms
 
-    if (pulseTimer !== null && isSame(frames, next.lines) && frameMs === next.ms) {
+    const isSameMotion = pulseTimer !== null && isCompactBeat === isCompact && frameMs === moving.ms
+
+    if (isSameMotion && isSame(isCompact ? chipFrames : frames, nextFrames)) {
       return
     }
 
     // New frames (idle to working and back) are shown at once and carry on from the same place; a new length of
     // beat starts the timer again, so the speed changes with them.
-    const timerStays = pulseTimer !== null && frameMs === next.ms
+    const timerStays = isSameMotion
+    const place = isCompactBeat === isCompact ? frameAt : 0
 
-    frames = next.lines
-    frameMs = next.ms
-    frameAt = frameAt % frames.length
+    frames = []
+    chipFrames = []
 
-    setStatus($, frames[frameAt])
+    if (isCompact) {
+      chipFrames = chips?.frames ?? []
+    } else {
+      frames = pulse?.lines ?? []
+    }
+
+    isCompactBeat = isCompact
+    frameMs = moving.ms
+    frameAt = place % nextFrames.length
+
+    if (isCompact) {
+      setStatus($, undefined)
+      await writeStep($, frameAt)
+    } else {
+      setStatus($, frames[frameAt])
+      await writeStep($, -1)
+    }
 
     if (!timerStays) {
       pulseTimer?.cancel()
-      pulseTimer = $.clock.every(next.ms, () => {
+      pulseTimer = $.clock.every(moving.ms, () => {
         void beat($)
       })
     }
@@ -202,12 +271,21 @@ export async function isHidden($: EngineInterface) {
   )
 }
 
-// Whether the status line is shown now with a motion the router must keep confirming (agents working): the rules
-// make the row one line, nothing is open, and the router's last board answer carries more than one frame and a
-// limit above 0. Only then is the router asked again on a timer with the board shut, so the motion ends when the
+// Whether the row is shown now with a motion the router must keep confirming (agents working): the rules make the
+// row one line or two small buttons, nothing is open, and the router's last board answer carries more than one
+// frame and a limit above 0. Only then is the router asked again on a timer with the board shut, so the motion ends when the
 // work ends. The calm dot (no limit) never causes an asking.
 export async function isConfirming($: EngineInterface) {
   const [nowRow, nowBoard, nowOpen] = await Promise.all([read($, row), read($, board), whatIsOpen($)])
+
+  if (nowRow.answer?.band === 'compact') {
+    return (
+      nowOpen === '' &&
+      !nowBoard.isStale &&
+      (nowBoard.answer?.chips?.frames.length ?? 0) > 1 &&
+      (nowBoard.answer?.chips?.for_ms ?? 0) > 0
+    )
+  }
 
   return (
     nowRow.answer?.band === 'line' &&
@@ -228,23 +306,27 @@ export async function show($: EngineInterface, part: string) {
   await showLine($)
 }
 
-// Closes `part` if it is the one open, and leaves the other alone. Where the row is one status line while closed,
-// the row itself stays open: only its Close button, or `/routing close`, takes it away.
+// Closes `part` if it is the one open, and leaves the other alone. Where the row is one status line or two small
+// buttons while closed, the row itself stays open: only its Close button, or `/routing close`, takes it away.
 export async function hide($: EngineInterface, part: string) {
-  const rest = (await read($, row)).answer?.band === 'line' ? 'row' : ''
+  const band = (await read($, row)).answer?.band
+  const rest = band === 'line' || band === 'compact' ? 'row' : ''
 
   await setOpen($, was => (was === part ? rest : was))
   await showLine($)
 }
 
-// Opens the row where it is one status line while closed; elsewhere it is always there and nothing changes.
+// Opens the row where it is one status line or two small buttons while closed; elsewhere it is always there and
+// nothing changes.
 export async function openRow($: EngineInterface) {
-  if ((await read($, row)).answer?.band === 'line' && (await whatIsOpen($)) === '') {
+  const band = (await read($, row)).answer?.band
+
+  if ((band === 'line' || band === 'compact') && (await whatIsOpen($)) === '') {
     await show($, 'row')
   }
 }
 
-// Closes the row and whatever is open under it: where the rules say so, the one status line is back.
+// Closes the row and whatever is open under it: where the rules say so, the one status line or the small row is back.
 export async function shut($: EngineInterface) {
   await setOpen($, () => '')
   await showLine($)

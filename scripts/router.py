@@ -114,7 +114,7 @@ def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, 
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -2620,7 +2620,7 @@ def routing_state(cwd: pathlib.Path, path: Optional[pathlib.Path] = None, env: O
                f"{VERSION} or later to update it.")
     last, count = last_routed(cwd / cfg["hook"]["runs_log"], session)
     return {"on": bool(cfg["hook"].get("enabled", True)), "where": where, "by": by, "by_version": theirs,
-            "can_switch": not old, "why": why, "band": str(band_rules(cfg).get("show", "line")),
+            "can_switch": not old, "why": why, "band": band_show(cfg),
             "name": str(band_rules(cfg).get("name") or "Lymbix"),
             "last": {"chosen": chosen_of(last), "time": str(last.get("time", ""))} if last else None,
             "count": count, "version": VERSION, "home": f"https://github.com/{HOME_REPO}"}
@@ -2689,6 +2689,16 @@ def band_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """The row's rules (`band` in the config); {} when someone's rules file holds something else there."""
     band = cfg.get("band")
     return band if isinstance(band, dict) else {}
+
+
+BAND_SHOWS = ("compact", "line", "always", "when_off", "never")
+
+
+def band_show(cfg: Dict[str, Any]) -> str:
+    """How the row shows while closed (`band.show`). A missing value, or one that is not one of the five, gives the
+    shipped one (`compact`)."""
+    v = band_rules(cfg).get("show")
+    return v if isinstance(v, str) and v in BAND_SHOWS else "compact"
 
 
 def live_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -2784,13 +2794,42 @@ def routing_said(st: Dict[str, Any]) -> str:
     return f"{st['name']} is off in this folder: agents run on your main chat's model."
 
 
+def routing_chips(st: Dict[str, Any]) -> Dict[str, Any]:
+    """The two small buttons for the first draw, before the board has answered: the switch's own facts only."""
+    on = bool(st["on"])
+    return {"main": {"text": f"{LIVE_LABEL}: {'On' if on else OFF_LABEL}", "tone": "good" if on else "plain"}, "agents": None,
+            "frames": [], "steady": [IDLE_MARKS[0] if on else OFF_MARK, ""], "ms": 0, "for_ms": 0}
+
+
+def live_chips(on: bool, total_tasks: int, complete: bool, working: int, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The two small buttons of the closed row (`band.show` is `compact`): the first opens the row, the second the
+    live board. `frames` holds the two marks once per step, one of them moving at a time; `steady` the two marks
+    while nothing moves."""
+    work_ms, idle_ms, beat = pulse_rules(cfg)
+    if not on:
+        return {"main": {"text": f"{LIVE_LABEL}: {OFF_LABEL}", "tone": "plain"}, "agents": None, "frames": [],
+                "steady": [OFF_MARK, ""], "ms": 0, "for_ms": 0}
+    main = {"text": f"{LIVE_LABEL}: On", "tone": "good"}
+    if working > 0:
+        out = {"main": main, "agents": {"text": f"{_count(working, 'agent')} working", "tone": "good"},
+               "frames": [[IDLE_MARKS[0], m] for m in WORK_MARKS], "steady": [IDLE_MARKS[0], WORK_MARKS[0]],
+               "ms": work_ms, "for_ms": int(float(live_rules(cfg)["tick_seconds"]) * 1000 * 3)}
+    else:
+        out = {"main": main, "agents": {"text": _count(total_tasks, "agent") if complete else "agents", "tone": "plain"},
+               "frames": [[m, OFF_MARK] for m in IDLE_MARKS], "steady": [IDLE_MARKS[0], OFF_MARK],
+               "ms": idle_ms, "for_ms": 0}
+    if not beat:
+        out.update(frames=[], ms=0, for_ms=0)
+    return out
+
+
 def routing_answer(st: Dict[str, Any], cfg: Dict[str, Any], said: str = "", ok: bool = True,
                    problem: str = "") -> Dict[str, Any]:
     """Everything `routing --json` prints: the switch's facts, the row's words, and how the call went. `said` is
     filled only by a call that switched."""
     words = routing_words(st, cfg)
     return {**st, "value": words["value"], "choices": words["choices"], "flip": words["flip"], "words": words["words"],
-            "explain": words["explain"], "line": words["line"], "said": said, "timing": words["timing"], "ok": ok,
+            "explain": words["explain"], "line": words["line"], "chips": routing_chips(st), "said": said, "timing": words["timing"], "ok": ok,
             "problem": problem}
 
 
@@ -3601,6 +3640,7 @@ def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathli
     return {"live": LIVE_FORMAT, "version": VERSION, "session": st["session"], "found": st["found"],
             "complete": st["complete"], "routing": routing, "ticker": ticker,
             "line": status_line(bool(routing["on"]), ticker, n_work), "pulse": pulse,
+            "chips": live_chips(bool(routing["on"]), int(st["numbers"]["total"]["tasks"]), bool(st["complete"]), working, cfg),
             "board": live_board(st, cfg, routing), "numbers": st["numbers"], "refresh_ms": refresh,
             "took_ms": st["took_ms"]}
 

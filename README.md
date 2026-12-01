@@ -63,7 +63,7 @@ Needs Claude Code and Python 3.9 or later (`python3`, `python`, or the `py` laun
 **Check that it works.** Ask Claude "is the model router working?", or type `/lymbix-ai:route-task is the router working?`. The answer is one screen:
 
 ```
-Lymbix 0.12.0
+Lymbix 0.13.0
 - Rules: built in. Nothing to set up; `init` writes a copy to edit if you want other rules.
 - Hook: on. Subagents get one of: sonnet/medium, sonnet/high, opus/high, opus/xhigh.
 - Left alone: Explore, claude-code-guide, statusline-setup, calls that name their own model or effort.
@@ -142,15 +142,34 @@ Plainly:
 
 ### See that it is on, what it does, and switch it off
 
-In Claude Code it takes one small line above the prompt box:
+In Claude Code the closed row is two small parts above the prompt box, with the estimate beside them:
+
+```
+From the lymbix-ai plugin
+(● Auto model: On)  (○ 17 agents)  est. +$0.42 ▲
+```
+
+In the Claude Code extension for VS Code each part is a bubble: a grey filled, rounded shape with a mark inside and the words underlined. The words are the part to click. The mark is green while it reports something live (routing on, agents working), in the same green as Claude Code's own agents dot, and grey otherwise. On the terminal, the desktop app and the phone each part is a button, with the mark in the button's words (`[● Auto model: On]`). It cannot be identical to Claude Code's own bubble: a plugin can make only two kinds of clickable thing there, the extension's standard button (fixed border, one colour) and a text link. The bubble is built from a filled box with a text link inside, so its corners are slightly rounded instead of fully round and its words are underlined in the link colour.
+
+A press on the first part opens the row (what `/routing` does). A press on the second opens the live board (what `/routing live` does). A press is heard at once, also while Claude is working.
+
+The parts read like this:
+
+| What you see | What it means |
+|---|---|
+| `(● Auto model: On)  (○ 17 agents)` | Routing is on, and 17 agents were started in this chat (`1 agent`, `0 agents`). While the chat's records are still being read, the second part reads `agents`. |
+| `(● Auto model: On)  (◐ 2 agents working)` | Two agents are working now (`1 agent working` for one). |
+| `(○ Auto model: Off)` | Routing is off in this folder, and the mark is grey. There is no second part. |
+
+The figure after the parts (`est. +$0.42 ▲`) is the estimate so far and the way it last moved. It is left out until an agent has one.
+
+**Two lines, and why.** Claude Code draws anything that can be clicked inside its own box, under a line `From the lymbix-ai plugin`, so this form is two lines tall. A status line is one line but plain text: it cannot be clicked. It was also seen that a slash command typed while Claude is working is held by Claude Code and runs only when the turn ends. The clickable parts are why the default is two lines. `{"band": {"show": "line"}}` in a rules file gives the one text line back, as in 0.12.0:
 
 ```
 lymbix-ai plugin  ● Auto model: On · est. +$0.31 ▲ · /routing
 ```
 
-The line reads like this:
-
-| What you see | What it means |
+| In the `"line"` form | What it means |
 |---|---|
 | `● Auto model: On · agents only · /routing` | Routing is on. No figure yet. |
 | `● Auto model: On · models picked for 9 agents · /routing` | Models were picked for 9 agents, and none has an estimate yet (`model picked for 1 agent` for one). |
@@ -158,18 +177,18 @@ The line reads like this:
 | `● Auto model: On · 2 agents working · est. +$0.42 ▲ · /routing` | Two agents are working now (`1 agent working` for one). |
 | `○ Auto model: Off · /routing` | Routing is off in this folder. |
 
-**The dot moves.** It is a heartbeat: it shows that Lymbix is live. A breathing dot (`●` `◉` `○` `◉`, a step every 0.7 seconds) means routing is on and ready. A turning circle (`◐` `◓` `◑` `◒`, a step every 0.3 seconds) means agents are working. A still `○` means routing is off.
+**A mark moves.** It is a heartbeat: it shows that Lymbix is live. In the small row, exactly one mark moves at a time: the dot on the first part breathes while routing is on and no agent works, and the circle on the agents part turns while agents work. In the `"line"` form the one dot does both. A breathing dot (`●` `◉` `○` `◉`, a step every 0.7 seconds) means routing is on and ready. A turning circle (`◐` `◓` `◑` `◒`, a step every 0.3 seconds) means agents are working. A still `○` means routing is off.
 
-The turning circle turns only while the router keeps confirming that an agent is working. While agents work, the line asks the router again every 3 seconds, and a circle with no new answer for three times that long (9 seconds) stops by itself and shows the plain line. It stops too when the work ends (the breathing dot comes back), when the row is opened, and when the board cannot be updated. The breathing dot has no limit and never makes the router run: nothing has to be confirmed for it. `{"band": {"pulse": false}}` stops all motion (the line then shows a still `●`). `live.pulse_ms` (300) is the step of the turning circle, and `live.idle_pulse_ms` (700) is the step of the breathing dot.
+The turning circle turns only while the router keeps confirming that an agent is working. While agents work, the row asks the router again every 3 seconds, and a circle with no new answer for three times that long (9 seconds) stops by itself and shows the plain line. It stops too when the work ends (the breathing dot comes back), when the row is opened, and when the board cannot be updated. The breathing dot has no limit and never makes the router run: nothing has to be confirmed for it. `{"band": {"pulse": false}}` stops all motion (the marks then stay still). `live.pulse_ms` (300) is the step of the turning circle, and `live.idle_pulse_ms` (700) is the step of the breathing dot.
 
-Type `/routing` and the line opens into a row with the switch, the explanation and the live board:
+Press the first button, or type `/routing`, and the row opens with the switch, the explanation and the live board:
 
 ```
 From the lymbix-ai plugin
 Lymbix: [ On (agents only) ▾ ]   est. +$0.31 ▲   [ What is this? ]   [ Live ]   GitHub   [ Close ]
 ```
 
-`Close`, or `/routing close`, shuts it back to the one line. The line is a status line, the only one-line form Claude Code gives a plugin: it cannot be clicked, which is why a typed word opens the row. A row with controls always sits in a box under Claude Code's own line `From the lymbix-ai plugin`, so it is two lines at least. `{"band": {"show": "always"}}` in a rules file keeps the row open all the time.
+`Close`, or `/routing close`, shuts it back to the two parts. A row with controls always sits in a box under Claude Code's own line `From the lymbix-ai plugin`. `{"band": {"show": "always"}}` in a rules file keeps the row open all the time.
 
 - **The picker** has two choices, `On (agents only)` and `Off`. `Off` switches routing off in this folder, and `On` switches it back. The first line is Claude Code's own. The word in front of the picker is `band.name` in the rules.
 - **`What is this?`** opens three lines under the row, and `Hide` closes them:
@@ -205,8 +224,8 @@ Lymbix: [ On (agents only) ▾ ]   est. +$0.31 ▲   [ What is this? ]   [ Live 
 
 - **What off means.** The hook leaves every subagent alone, so each runs on the session's own model and effort, as it would without the router. Scoring from the command line still works.
 - **Whose switch it is.** Yours alone, in this folder: one field in `.claude/model-router.local.json`, which git is told to ignore on your machine. The project's shared `.claude/model-router.json` is never changed, so one person's switch does not reach a team. Switching back on removes the field, and the file with it when nothing else is in it.
-- **Rules for the row.** `band.show` is `line` by default (one status line, the row on `/routing`); `always` keeps the row open, `when_off` shows the row only while routing is off here, and `never` hides it. `{"band": {"ticker": false}}` hides the figure, and `{"band": {"pulse": false}}` stops all motion of the status line. The `live` section holds the board's numbers: rows shown, how often it asks again while an agent works (`tick_seconds`), the step of the turning circle (`pulse_ms`, 300) and of the breathing dot (`idle_pulse_ms`, 700), which agent types get an estimate.
-- **What it costs.** The board asks only when something happens (a session starts, an agent starts or returns, a turn ends), and every 3 seconds while an agent is working and the board is open or agents are working and the line is turning. One ask is one local Python start. No model is called and nothing is sent.
+- **Rules for the row.** `band.show` is `compact` by default (two small parts: one opens the row, one opens the live board); `line` is one text line that cannot be clicked (the row on `/routing`); `always` keeps the row open, `when_off` shows the row only while routing is off here, and `never` hides it. A missing or wrong value means `compact`. `{"band": {"ticker": false}}` hides the figure, and `{"band": {"pulse": false}}` stops all motion of the small row. The `live` section holds the board's numbers: rows shown, how often it asks again while an agent works (`tick_seconds`), the step of the turning circle (`pulse_ms`, 300) and of the breathing dot (`idle_pulse_ms`, 700), which agent types get an estimate.
+- **What it costs.** The board asks only when something happens (a session starts, an agent starts or returns, a turn ends), and every 3 seconds while an agent is working and the board is open or agents are working and the small row is turning. One ask is one local Python start. No model is called and nothing is sent.
 - **What the row is.** Five files in `hooks/` (`band.tsx` is the entry). They draw and they ask; every word and every figure comes from `router.py routing` and `router.py live`, so the row, the command line and the hook cannot disagree. Claude Code draws such a row in the terminal, the VS Code extension, the desktop app and the mobile app.
 - **Which Claude Code.** One that loads a plugin's hooks module (checked on 2.1.332). An older one ignores the files and routes as before (checked on 2.1.100); there, use `routing` and `live` from a shell.
 - **Which copy.** The row comes with the plugin. A project's own copy (`share`) and the machine's copy (`link`) route without it. The switch works for them from 0.11.0 on, and the row says so when the copy that routes is older.
@@ -460,6 +479,7 @@ Yes: add `["haiku", "low"]` to the bottom of the ladder. The assessor uses Haiku
 
 ## Limits
 
+- A typed `/routing` runs when the turn ends, because Claude Code holds a typed command while Claude works. A click on a part does not wait.
 - The default points and thresholds are a starting rule. The benchmark covers bug fixes in open-source Python libraries; your tasks may differ, which is why the outcome log exists.
 - Word patterns are crude. Prefer the explicit `**Critical:**` and `**Risk:**` lines, labels and paths.
 - Passing tests are evidence, not proof. For critical and risky tasks, keep a review.
@@ -467,7 +487,7 @@ Yes: add `["haiku", "low"]` to the bottom of the ladder. The assessor uses Haiku
 - The guided level (Codex, Antigravity, the shared skill) is advice: the tool's agent may not follow it, and the saving is not measured.
 - In Claude Code's auto mode, a call the hook changes is refused once and sent again: one extra round trip for each routed subagent (seen on 28 Nov 2026).
 - The row above the prompt box uses the part of Claude Code's plugin interface that Claude Code calls early access: it may change between releases, and the row may then be missing until an update. Routing does not depend on it.
-- How the row and the board were checked (macOS, Claude Code 2.1.332, 30 Nov 2026): 45 tests draw them, press and pick through Claude Code's own plugin test kit on the terminal, desktop, VS Code and mobile surfaces. In a real session without a window, `/routing`, `/routing help` and `/routing live` answered, and `live` read from outside showed a real agent as working with its tokens growing, then as done with its estimate. On a screen, only the first form of the row (a sentence and a button, 0.11.0) was seen, in the Claude Code extension; the row and the board of 0.12.0 had not been looked at on any screen when this was written, so their look (the buttons beside the picker, the board's columns in a proportional font, the colors) is unchecked.
+- How the row and the board were checked (macOS, Claude Code 2.1.332, 1 Dec 2026): 57 tests draw them, press and pick through Claude Code's own plugin test kit on the terminal, desktop, VS Code and mobile surfaces. In a real session without a window, the row was asked for the way the VS Code extension asks for it: it showed the two bubbles with the green breathing dot, then the green turning circle with `1 agent working`; a press on the words of the agents bubble, sent while the turn was running, opened the live board with the working agent on it; `Close` brought the two bubbles back. On a screen, only the one-line form of 0.12.0 was seen, in the Claude Code extension. The bubbles, the opened row and the board have not been looked at on any screen: the look of the bubbles was worked out from the extension's own style rules, so their exact spacing, the board's columns in a proportional font and the colors are unchecked.
 - In the VS Code extension the picker can keep showing a pick the router refused (for example when the switch file cannot be written). The toast and `/routing` say what is true.
 - The board's figures are estimates at API list prices and say so (`est.`). What a subscription plan counts for each model is not published; the figures are a yardstick, not a statement about your allowance.
 - While routing is off, the rules file `link` wrote still tells Claude that a hook chooses the model. Claude then names no model, and each subagent runs on the session's own.

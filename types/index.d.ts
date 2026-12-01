@@ -45,6 +45,8 @@ export type Routing = {
   explain: string[]
   // The row as one small status line, for while it is closed (`band` is `line`).
   line?: string
+  // The row in its small form, for while it is closed (`band` is `compact`), before the board has answered.
+  chips?: Chips
   said: string
   timing: { after_start_ms: number }
   ok: boolean
@@ -87,7 +89,32 @@ export type Board = {
 // be confirmed, so nothing is asked on a timer); above 0, the steps stop when no new answer comes in that time.
 // `lines` is empty where nothing moves.
 export type Pulse = { lines: string[]; ms: number; for_ms: number }
-export type Live = { ticker: Ticker | null; board: Board; refresh_ms: number; line?: string; pulse?: Pulse }
+
+// One button of the row's small form: its words, and how its mark reads.
+export type Chip = { text: string; tone: Tone }
+
+// The row in its small form, for while it is closed where `band` is `compact`: two buttons, each a mark and a few
+// words. A press on `main` opens the row; a press on `agents` opens the live board (`null`: no such button, as
+// while routing is off). `frames` holds the two marks once per step of their motion, each step `[main, agents]`;
+// `steady` holds the two marks shown while nothing moves. `ms` and `for_ms` read as `Pulse`'s do. `frames` is
+// empty where nothing moves.
+export type Chips = {
+  main: Chip
+  agents: Chip | null
+  frames: string[][]
+  steady: string[]
+  ms: number
+  for_ms: number
+}
+
+export type Live = {
+  ticker: Ticker | null
+  board: Board
+  refresh_ms: number
+  line?: string
+  pulse?: Pulse
+  chips?: Chips
+}
 
 // The row: the router's last answer, or why there is none, and the router's own label for that.
 export type RowState = { answer: Routing | null; trouble: string; broken: string }
@@ -102,7 +129,10 @@ declare module 'claude-code' {
       board: Shaped<BoardState>
       // What is open: `help` or `live` under the row, `row` for the row alone, or nothing (an empty string).
       // Where the rules make the row one status line (`band` is `line`), nothing open means no row is drawn.
+      // Where they make it small (`band` is `compact`), nothing open means the two buttons are drawn.
       open: string
+      // Which step of its motion the small row shows: an index into `chips.frames`, or -1 for the steady marks.
+      beat: number
     }
   }
 }

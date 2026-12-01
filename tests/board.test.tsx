@@ -200,6 +200,8 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     isOff: false,
     band: 'always',
     pulse: null as { lines: string[]; ms: number; for_ms: number } | null,
+    rowChips: null as unknown, // the same, as the row's own answer sends them
+    chips: null as unknown, // the small row's buttons and marks, as the board sends them (none: left out)
   }
   // What the status line read after each change; `undefined` stands for no line.
   const statuses: (string | undefined)[] = []
@@ -235,6 +237,7 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
       usage: 'Use /routing, /routing on, /routing off, /routing help or /routing live.',
     },
     explain: EXPLAIN,
+    ...(world.rowChips === null ? {} : { chips: world.rowChips }),
     said: '',
     timing: { after_start_ms: 1500 },
     ok: true,
@@ -247,6 +250,7 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     found: true,
     routing: routing(),
     ...SCENES[world.scene],
+    ...(world.chips === null ? {} : { chips: world.chips }),
     line: world.isOff ? OFF_LINE : world.pulse === null ? STEADY : world.pulse.lines[0],
     ...(world.isOff ? { pulse: { lines: [], ms: 0, for_ms: 0 } } : world.pulse === null ? {} : { pulse: world.pulse }),
     numbers: NUMBERS,
@@ -1012,4 +1016,139 @@ test('opening the row stops the calm dot and closing brings it back', async ($, 
 
   await clock.advance(1400)
   expect(statuses.length - back).toBe(2)
+})
+
+// The small row (`band` is `compact`): its marks step through the router's frames on the clock, in `$.state`, and
+// no status text is ever set. Each frame is [main mark, agents mark].
+const MARKS = (frames: string[][]) => frames.map(one => one.join(' '))
+const IDLE_FRAMES = [['●', '○'], ['◉', '○'], ['○', '○'], ['◉', '○']]
+const WORK_FRAMES = [['●', '◐'], ['◉', '◓'], ['○', '◑'], ['◉', '◒']]
+const compactChips = (agents: unknown, frames: string[][], ms: number, forMs: number) => ({
+  main: { text: 'Auto model: On', tone: 'good' },
+  agents,
+  frames,
+  steady: ['●', frames[0]?.[1] ?? '○'],
+  ms,
+  for_ms: forMs,
+})
+const IDLE_CHIPS = compactChips({ text: '17 agents', tone: 'plain' }, IDLE_FRAMES, 700, 0)
+const WORK_CHIPS = compactChips({ text: '2 agents working', tone: 'good' }, WORK_FRAMES, 300, 9000)
+
+// What the two buttons show now, as `main agents`.
+const marksOf = async (ui: { find: (q: { type: string; key: string }) => Promise<{ props: Record<string, unknown> } | undefined> }) => {
+  const open = String((await ui.find({ type: 'Button', key: 'open' }))?.props.label ?? '').split(' ')[0]
+  const agents = String((await ui.find({ type: 'Button', key: 'agents' }))?.props.label ?? '').split(' ')[0]
+
+  return `${open} ${agents}`
+}
+
+test('compact: the marks step through the frames on the clock at ms, no status text, nothing asked on a timer for the calm motion', async ($, on) => {
+  const { asked, clock, statuses, world } = engine(on, 'three')
+
+  world.band = 'compact'
+  world.chips = IDLE_CHIPS
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[0])
+  await clock.advance(700)
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[1])
+  await clock.advance(700)
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[2])
+  await clock.advance(700)
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[3])
+  await clock.advance(700)
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[0])
+  await clock.advance(70000) // the calm motion has no limit
+  expect(IDLE_FRAMES.map(one => one.join(' '))).toContain(await marksOf(ui))
+  expect(asked()).toBe(1) // and asks nothing on a timer
+  expect(statuses.filter(one => one !== undefined)).toEqual([]) // no status text
+  await ui.unmount()
+})
+
+test('compact: idle to working changes the marks and the speed; the working motion asks again, and stops at for_ms without a new answer', async ($, on) => {
+  const { asked, clock, world } = engine(on, 'three')
+
+  world.band = 'compact'
+  world.chips = IDLE_CHIPS
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await clock.advance(700)
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[1])
+  world.chips = WORK_CHIPS
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect(await marksOf(ui)).toBe(MARKS(WORK_FRAMES)[1]) // at once, from the same place
+  expect(asked()).toBe(2)
+  await clock.advance(300)
+  expect(await marksOf(ui)).toBe(MARKS(WORK_FRAMES)[2]) // at the new speed
+  await clock.advance(2700)
+  expect(asked()).toBe(3) // the router is asked again on its interval while agents work
+
+  // No new answer comes: the limit (9000 ms of 300 ms beats) ends the motion and the steady marks stand.
+  world.slowMs = 600000
+  await clock.advance(9400)
+  expect(await marksOf(ui)).toBe('● ◐')
+
+  const asks = asked()
+
+  await clock.advance(30000)
+  expect(await marksOf(ui)).toBe('● ◐')
+  expect(asked()).toBe(asks)
+  await ui.unmount()
+})
+
+test('compact: a stale board keeps both parts with the steady marks of its last answer; the row opening stops the motion and closing brings it back', async ($, on) => {
+  const { clock, world } = engine(on, 'three')
+
+  world.band = 'compact'
+  world.chips = IDLE_CHIPS
+  world.rowChips = { ...IDLE_CHIPS, frames: [], steady: ['●', '○'] } // the row's own answer, with nothing moving
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await clock.advance(1400)
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[2])
+  await $.command.run({ command: 'routing', args: '', ...TYPED })
+  await clock.settle()
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeDefined()
+  await $.command.run({ command: 'routing', args: 'close', ...TYPED })
+  await clock.settle()
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[0]) // the motion starts again from its first step
+  await clock.advance(700)
+  expect(await marksOf(ui)).toBe(MARKS(IDLE_FRAMES)[1])
+
+  world.chips = WORK_CHIPS
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  world.liveError = 'The records could not be read.'
+  await clock.advance(3000) // the asking fails: the board is old
+  // The board's last answer stays in place: both parts, with its steady marks, and nothing moves.
+  expect(await marksOf(ui)).toBe('● ◐')
+  expect((await ui.find({ type: 'Button', key: 'agents' }))?.props.label).toBe('◐ 2 agents working')
+  await clock.advance(10000)
+  expect(await marksOf(ui)).toBe('● ◐')
+  await ui.unmount()
+})
+
+test('compact on VS Code: the marks step through the frames inside the bubbles', async ($, on) => {
+  const { clock, world } = engine(on, 'three')
+
+  world.band = 'compact'
+  world.chips = IDLE_CHIPS
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  const marks = async () => (await ui.findAll({ type: 'Text' })).map(one => one.text).slice(0, 2).join(' ')
+
+  expect(await marks()).toBe(MARKS(IDLE_FRAMES)[0])
+  await clock.advance(700)
+  expect(await marks()).toBe(MARKS(IDLE_FRAMES)[1])
+  await clock.advance(700)
+  expect(await marks()).toBe(MARKS(IDLE_FRAMES)[2])
+  await ui.unmount()
 })
