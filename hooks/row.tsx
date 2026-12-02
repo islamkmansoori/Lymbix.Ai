@@ -4,10 +4,10 @@
 import type { EngineInterface, RenderInput } from 'claude-code'
 
 import type { Live, Tone } from '../types'
-import { MARK, icon, svgOf } from './art'
+import { MARK, icon, svgOf, words, wordsWidth } from './art'
 import { askCurrency, askRouting } from './ask'
 import { BUBBLE, GOOD, NO_LINE, colorOf, drawBoard, leaveBoard, openBoard, refresh, toggleBoard } from './board'
-import { hide, isOpen, openRow, see, show, shut } from './state'
+import { closeBand, hide, isOpen, openRow, see, show, shut, toggleChoices } from './state'
 
 type Parts = ReturnType<EngineInterface['ui']['resolve']>
 
@@ -39,6 +39,19 @@ export async function toggleHelp($: EngineInterface) {
 // Closes the row (and the board's asking with it). Where the rules make it small (one status line, or two
 // buttons), the small form is back.
 export async function closeRow($: EngineInterface) {
+  const band = (await see($)).row.answer?.band
+
+  if (band === 'row') {
+    // The `row` form has one close control: choices first, then the drawer, then the row itself.
+    if ((await closeBand($)) !== 'choices') {
+      leaveBoard()
+    }
+
+    void refresh($)
+
+    return
+  }
+
   leaveBoard()
   await shut($)
   // The figure may have moved while the row was open, and agents may still be working: the asking resumes.
@@ -163,6 +176,10 @@ export async function drawRow($: EngineInterface, e: RenderInput<'AbovePrompt'>)
 
   if (now === null) {
     return seen.row.trouble === '' ? null : <Text dimColor>{seen.row.trouble}</Text>
+  }
+
+  if (now.band === 'row') {
+    return drawBand($, e, seen)
   }
 
   if (now.band === 'compact' && seen.open === '') {
@@ -291,6 +308,218 @@ export async function drawRow($: EngineInterface, e: RenderInput<'AbovePrompt'>)
       </Box>
       {explainer}
       {isLiveOpen ? await drawBoard($, e, seen.board, now.words.stale) : null}
+    </Box>
+  )
+}
+
+// ---- the `row` form: one horizontal row with a drawer under it ----
+
+const HAIRLINE = 'promptBorder'
+const DOT = '·'
+// The mark of the switch's choices, in the router's words.
+const CARET = '\u25BE'
+
+// Draws the `row` form: the mark, the name, the switch, the agents' activity on the left; the figure, What is this?,
+// Live and Close on the right; and under it the drawer that is open, each starting with a hairline. Every word is
+// the router's; where a newer word is missing the older one stands.
+async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen: Awaited<ReturnType<typeof see>>) {
+  const table = $.ui.resolve(e)
+  const { Box, Button, Link, Select, Text } = table
+  const Svg = svgOf(table, e.surface)
+  const now = seen.row.answer
+
+  if (now === null) {
+    return null
+  }
+
+  const chosen = now.choices.find(one => one.value === now.value)?.label ?? now.value
+  const live = seen.board.isStale ? null : seen.board.answer
+  const isHelpOpen = seen.open === PART
+  const isLiveOpen = seen.open === 'live'
+  const wordsOf = now.words
+  const mark = Svg === undefined ? null : <Svg source={MARK} alt={now.name} width={20} height={20} />
+
+  // A row that is folded away: the mark, what it says, and the button that brings it back.
+  if (seen.folded) {
+    return (
+      <Box columnGap={1} alignItems="center">
+        {Svg === undefined ? null : <Svg source={MARK} alt={now.name} width={16} height={16} />}
+        <Text dimColor>{wordsOf.hidden ?? ''}</Text>
+        <Button key="show" plain dimColor onPress={() => openRow($).then(() => refresh($))}>
+          {wordsOf.show ?? ''}
+        </Button>
+      </Box>
+    )
+  }
+
+  const choose = async (value: string) => {
+    await closeBand($) // the choices close, whatever is picked
+    if (value !== now.value && (value === now.flip.value || now.choices.some(one => one.value === value))) {
+      await pick($, value)
+    }
+  }
+  const shortWord = (now.on ? wordsOf.on_short : wordsOf.off_short) ?? (now.on ? wordsOf.on : wordsOf.off) ?? chosen
+  // The switch, as the parts of the left group's one row (no box of its own, so every part sits in the same line).
+  let switcher: JSX.Element[] = []
+
+  if (!now.can_switch) {
+    switcher = [
+      <Text dimColor>
+        {now.name}: {(now.on ? wordsOf.on : wordsOf.off) || chosen}. {now.why}
+      </Text>,
+    ]
+  } else if (seen.choosing) {
+    switcher = now.choices.map(one =>
+      one.value === now.value ? (
+        <Button key={`mode-${one.value}`} variant="primary" onPress={() => choose(one.value)}>
+          {one.label}
+        </Button>
+      ) : (
+        <Button key={`mode-${one.value}`} plain dimColor onPress={() => choose(one.value)}>
+          {one.label}
+        </Button>
+      ),
+    )
+  } else {
+    switcher = [
+      ...(Svg === undefined
+        ? []
+        : [<Svg source={icon(now.on ? 'shield' : 'pause')} alt={wordsOf.mode ?? shortWord} width={14} height={14} />]),
+      <Button key="mode" plain dimColor onPress={() => toggleChoices($)}>
+        {`${shortWord} ${CARET}`}
+      </Button>,
+    ]
+  }
+
+  // The agents' activity: the board's when it has one and is not old, else the row's.
+  const activity = live?.activity ?? now.activity
+  // The figure: the board's when it has one and is not old, else the row's.
+  const ticker = live?.ticker ?? now.figure ?? null
+  const hasDetail = ticker !== null && typeof ticker.detail === 'string' && ticker.detail !== ''
+  const figureColor = ticker === null ? undefined : ticker.tone === 'plain' ? undefined : colorOf(ticker.tone)
+  const figureBox =
+    ticker === null ? null : (
+      <Box columnGap={1} alignItems="center">
+        <Text bold={ticker.tone === 'good'} color={figureColor}>
+          {ticker.text}
+        </Text>
+        {ticker.arrow ? <Text color={colorOf(ticker.arrow_tone)}>{ticker.arrow}</Text> : null}
+        {!hasDetail || ticker.detail === undefined ? null : Svg !== undefined && e.surface === 'vscode' ? (
+          <Svg source={words(ticker.detail)} alt={ticker.detail} width={wordsWidth(ticker.detail)} height={16} />
+        ) : (
+          <Text dimColor>{ticker.detail}</Text>
+        )}
+      </Box>
+    )
+
+  const money = now.currency
+  const currency =
+    money === undefined || e.surface === 'mobile' ? (
+      <Box />
+    ) : (
+      <Box columnGap={1} alignItems="center">
+        <Select
+          key="currency"
+          label="Currency:"
+          value={money.value}
+          options={money.choices.map(one => ({ value: one.value, label: one.label }))}
+          onSelect={async (value: string) => {
+            if (value !== money.value && money.choices.some(one => one.value === value)) {
+              await pickCurrency($, value)
+            }
+          }}
+        />
+        {money.note === '' ? null : <Text dimColor>{money.note}</Text>}
+      </Box>
+    )
+  const hairline = <Box width="100%" height={0.06} backgroundColor={HAIRLINE} />
+  const sections = now.about !== undefined && now.about.length > 0 ? now.about : null
+  const grid = sections?.filter(one => one.label !== '') ?? []
+  const loose = sections?.filter(one => one.label === '') ?? []
+  const explainer = !isHelpOpen ? null : (
+    <Box flexDirection="column" rowGap={0.08}>
+      {hairline}
+      {sections === null ? (
+        now.explain.map(line => <Text dimColor>{line}</Text>)
+      ) : (
+        <Box flexWrap="wrap" columnGap={2} rowGap={0.3}>
+          {grid.map(one => {
+            const picture = one.icon === undefined ? '' : icon(one.icon)
+
+            return (
+              <Box width="48%" minWidth={26} flexDirection="column">
+                <Box columnGap={1} alignItems="center" flexWrap="nowrap">
+                  {Svg === undefined || picture === '' ? null : (
+                    <Svg source={picture} alt={one.label} width={14} height={14} />
+                  )}
+                  <Text bold>{one.label}</Text>
+                </Box>
+                <Text dimColor>{one.text}</Text>
+              </Box>
+            )
+          })}
+        </Box>
+      )}
+      {loose.map(one => (
+        <Text dimColor>{one.text}</Text>
+      ))}
+      {typeof now.about_note === 'string' && now.about_note !== '' ? <Text dimColor>{now.about_note}</Text> : null}
+      <Box justifyContent="space-between" alignItems="center" flexWrap="wrap" columnGap={2}>
+        {currency}
+        <Link href={now.home} label={wordsOf.link} />
+      </Box>
+    </Box>
+  )
+
+  return (
+    <Box flexDirection="column" rowGap={0.08}>
+      <Box justifyContent="space-between" alignItems="center" flexWrap="wrap" columnGap={2}>
+        <Box columnGap={1} alignItems="center" flexWrap="nowrap">
+          {mark}
+          <Text bold>{now.name}</Text>
+          <Text dimColor>{DOT}</Text>
+          {switcher}
+          {activity === undefined ? null : <Text dimColor>{DOT}</Text>}
+          {activity === undefined ? null : activity.tone === 'good' ? (
+            <Text color="success">{activity.text}</Text>
+          ) : (
+            <Text dimColor>{activity.text}</Text>
+          )}
+        </Box>
+        <Box columnGap={1} alignItems="center">
+          {figureBox}
+          <Text dimColor>|</Text>
+          {isHelpOpen ? (
+            <Button key="help" variant="primary" onPress={() => toggleHelp($)}>
+              {wordsOf.help_open}
+            </Button>
+          ) : (
+            <Button key="help" plain dimColor onPress={() => toggleHelp($)}>
+              {wordsOf.help}
+            </Button>
+          )}
+          {Svg === undefined ? null : <Svg source={icon('pulse')} alt={wordsOf.live} width={14} height={14} />}
+          {isLiveOpen ? (
+            <Button key="live" variant="primary" onPress={() => toggleBoard($)}>
+              {wordsOf.live_open}
+            </Button>
+          ) : (
+            <Button key="live" dimColor onPress={() => toggleBoard($)}>
+              {wordsOf.live}
+            </Button>
+          )}
+          <Button key="close" dimColor role="dismiss" onPress={() => closeRow($)}>
+            {wordsOf.close ?? wordsOf.help_open}
+          </Button>
+        </Box>
+      </Box>
+      {explainer}
+      {isLiveOpen ? (
+        <Box flexDirection="column" rowGap={0.08}>
+          {hairline}
+          {await drawBoard($, e, seen.board, wordsOf.stale, true)}
+        </Box>
+      ) : null}
     </Box>
   )
 }

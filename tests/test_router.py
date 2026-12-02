@@ -1512,7 +1512,7 @@ def main() -> int:
     st2 = router.routing_state(sw, env=quiet, session="one")
     check(ok2 and not local.exists() and '"model"' in out2 and st2["on"] and st2["where"] == "default"
           and st2["count"] == 1 and st2["last"] and st2["last"]["chosen"] == "sonnet/medium"
-          and router.routing_state(sw, env=quiet, session="another")["count"] == 0 and st2["band"] == "compact"
+          and router.routing_state(sw, env=quiet, session="another")["count"] == 0 and st2["band"] == "row"
           and st2["home"] == "https://github.com/" + router.HOME_REPO and st2["name"] == "Lymbix-AI",
           "`routing on` removes the switch, the hook routes again, and the state names this session's last choice", st2)
 
@@ -1640,7 +1640,7 @@ def main() -> int:
           and set().union(*cmds_named.values()) <= {"routing", "live", "currency"} and any("routing" in v for v in cmds_named.values())
           and any("scripts/router.py" in text for text in band_files.values())
           and not any("route_agent" in text for text in band_files.values())
-          and not any(words_banned.values()) and CFG["band"]["show"] == "compact",
+          and not any(words_banned.values()) and CFG["band"]["show"] == "row",
           "hooks.json names the band module beside the two command hooks; the module's files ask only `routing` and "
           "`live`, and hold no model name, no dollar field and no number formatting",
           ({k: sorted(v) for k, v in cmds_named.items()}, {k: v for k, v in words_banned.items() if v}))
@@ -1669,9 +1669,14 @@ def main() -> int:
           and {k: j_on["words"][k] for k in ("help", "help_open", "live", "live_open", "link", "broken", "stale")}
           == {"help": "What is this?", "help_open": "Hide", "live": "Live", "live_open": "Hide live", "link": "GitHub",
               "broken": "Lymbix-AI is not working.", "stale": "The board could not be updated. /routing says why."}
-          and j_on["explain"] == ['What you get: Each side task (agent) gets a model that fits: a lighter one for routine work, the stronger one for harder or risky work. That costs less at list prices and should make a plan go further.', 'Safe: Your main chat is never changed. Switch Lymbix-AI off in the list at any time.', 'Tested: Its rule (start light, move up on failure) solved the same 20 of 21 real bug fixes for 13% less than always using the stronger model. SWE-bench Verified (Princeton, OpenAI). A small pilot.', 'Private: No tracking. Nothing about your work is sent to Lymbix-AI.', 'Numbers: Savings are estimates at list prices, shown in your currency. They are not your bill. Totals for today and the month count this folder\'s chats since the day shown.']
-          and [(x["label"], x["text"]) for x in j_on["about"]] == [tuple(l.split(": ", 1)) for l in j_on["explain"]]
-          and [x["icon"] for x in j_on["about"]] == ["spark", "shield", "flask", "lock", "figures"]
+          and j_on["explain"] == ["What you get. Side tasks (agents) each get a model that fits: lighter for routine work, the stronger one for harder work. It costs less.",
+                                  "Safe. Your main chat is never changed. Switch Lymbix-AI off at any time.",
+                                  "Tested. SWE-bench Verified pilot (Princeton, OpenAI): the same 20 of 21 bug fixes solved for 13% less.",
+                                  "Private. No tracking. Lymbix-AI sends nothing anywhere on its own.",
+                                  "Savings are estimates at list prices in your currency, not your bill. Today and month totals count this folder's chats."]
+          and j_on["about_note"] == j_on["explain"][4] and len(j_on["about"]) == 4
+          and [x["label"] + " " + x["text"] for x in j_on["about"]] == j_on["explain"][:4]
+          and [x["icon"] for x in j_on["about"]] == ["spark", "shield", "flask", "lock"]
           and j_on["timing"] == {"after_start_ms": CFG["live"]["after_start_ms"]} and j_on["said"] == "" and files_in(rw) == [],
           "`routing --json` carries the picker's value and choices, the one-press switch, the buttons' words, the "
           "explainer and the timing; asking writes nothing and says nothing", j_on)
@@ -1682,10 +1687,11 @@ def main() -> int:
     j_back = json.loads(routing_cmd("on", "--json"))
     check(j_off["value"] == "off" and not j_off["on"] and j_off["flip"] == {"value": "on", "label": "Turn on"}
           and j_off["said"] == "Lymbix-AI is off in this folder: agents run on your main chat's model."
-          and j_off["explain"] == ["Off: Lymbix-AI is off in this folder: agents run on your main chat's model.",
-                                   "Safe: Your main chat is never changed. Its model is the one you pick (model picker or /model).",
-                                   'Turn on: Pick "On (agents only)" to give each agent a fitting model.']
-          and j_off["about"][2] == {"label": "Turn on", "text": 'Pick "On (agents only)" to give each agent a fitting model.', "icon": "spark"}
+          and j_off["explain"] == ["Off. Lymbix-AI is off in this folder: agents run on your main chat's model.",
+                                   "Safe. Your main chat is never changed. Its model is the one you pick (model picker or /model).",
+                                   'Turn on. Choose "On (agents only)" to give each agent a fitting model.']
+          and j_off["about_note"] == ""
+          and j_off["about"][2] == {"label": "Turn on.", "text": 'Choose "On (agents only)" to give each agent a fitting model.', "icon": "spark"}
           and j_back["value"] == "on" and j_back["said"] == ("Lymbix-AI is on in this folder: it picks a model for each agent. "
                                                               "Your main chat keeps your model.")
           and json.loads(routing_cmd("--json"))["said"] == "",
@@ -1698,7 +1704,7 @@ def main() -> int:
     lines9 = j_on["explain"] + j_off["explain"]
     spoken9 = [c["label"] for c in j_on["choices"]] + list(j_on["words"].values()) + [j_on["flip"]["label"], j_off["flip"]["label"],
                                                                                     j_off["said"], j_back["said"]]
-    check(all(len(x) <= 220 for x in lines9) and sum("(agent)" in x for x in lines9) == 1
+    check(all(len(x) <= 220 for x in lines9) and sum("(agents)" in x for x in lines9) == 1
           and not any("subagent" in x.lower() or "helper" in x.lower() for x in lines9 + spoken9),
           "each explainer line is 220 characters or fewer, \"agent\" is glossed once, and the words \"subagent\" and \"helper\" are not used",
           [len(x) for x in lines9])
@@ -1708,7 +1714,7 @@ def main() -> int:
     j_acme_on = json.loads(routing_cmd("on", "--json"))
     told = json.dumps([j_acme[k] for k in ("words", "explain", "said", "choices", "flip")] + [j_acme_on["explain"], j_acme_on["said"]])
     check(j_acme["name"] == "Acme" and j_acme["words"]["broken"] == "Acme is not working." and j_acme["said"].startswith("Acme is off")
-          and "Switch Acme off" in j_acme_on["explain"][1] and "sent to Acme" in j_acme_on["explain"][3] and "Lymbix" not in told
+          and "Switch Acme off" in j_acme_on["explain"][1] and "Acme sends nothing" in j_acme_on["explain"][3] and "Lymbix" not in told
           and j_acme["timing"] == {"after_start_ms": 900},
           "every sentence of the row is built from the name in the rules (`band.name`), and the timing is a rule too", told)
     (rw / router.PROJECT_CONFIG).write_text('{"live": {"after_start_ms": "soon", "max_rows": 2, "count_types": "all"}}', encoding="utf-8")
@@ -1899,7 +1905,7 @@ def main() -> int:
     check(lv_one["board"]["total"] == {"mark": "", "title": "Total \u00b7 7 agents, 2 working", "model": "2 with an estimate", "tokens": "2,029,800",
                                     "saved": "+$3.65", "tone": "good", "arrow": "\u25bc", "arrow_tone": "bad"}
           and lv_one["ticker"] == {"text": "45% saved", "tone": "good", "arrow": "\u25bc", "arrow_tone": "bad", "estimate": True, "detail": "est. $3.65"}
-          and lv_one["board"]["note"] == "Estimates: the same work on your chat's model, at list prices. Not your bill."
+          and lv_one["board"]["note"] == "Estimates at list prices. Not your bill."
           and [r["id"] for r in lv_one["board"]["rows"]] == ["call-4", "call-2", "call-7", "call-6", "call-1"]
           and [r["id"] for r in lv_short["board"]["rows"]] == ["call-4", "call-2", "call-7"]
           and lv_short["board"]["more"] == "+2 earlier (in the totals)" and lv_one["board"]["more"] == "" and lv_short["board"]["total"] == lv_one["board"]["total"]
@@ -2025,7 +2031,7 @@ def main() -> int:
     off_now = router.live_answer(ls_proj, CFG, session="sess-2", folder=ls_tr, now=T0 + 30, use_cache=False)
     router.set_routing(ls_proj, True)
     seen_live.extend([lv_grey, off_now])
-    check(lv_grey["ticker"] == {"text": "models picked for 2 agents", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
+    check(lv_grey["ticker"] == {"text": "0% saved", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
           and (lv_grey["board"]["total"]["saved"], lv_grey["board"]["total"]["model"], lv_grey["board"]["total"]["arrow"]) == ("no estimate", "0 with an estimate", "")
           and lv_grey["board"]["spark"] == "" and off_now["ticker"] is None and len(off_now["board"]["rows"]) == 2,
           "helpers ran but none has an estimate: the row says how many were routed, in grey; with routing off the row shows no figure",
@@ -2205,7 +2211,7 @@ def main() -> int:
           and ds["tiles"] == [{"value": "33% saved", "label": "est. $6.00", "tone": "good",
                                "arrow": router.LIVE_ARROWS[ds_tot["move"]], "arrow_tone": router.LIVE_TONES[ds_tot["move"]]},
                               {"value": "4 agents", "label": "got a fitting model", "tone": "plain"},
-                              {"value": "1 kept strong", "label": "harder or risky work on Opus 5.5", "tone": "plain"}],
+                              {"value": "1 kept strong", "label": "harder work stayed on Opus 5.5", "tone": "plain"}],
           "the three tiles: the saving in percent, the agents given a fitting model, the agents kept on the strongest model of the ladder", (ds["tiles"], ds_tot))
     check(ds["cost"] == {"title": "Cost", "pieces": [{"cells": 19, "shade": 0}, {"cells": 9, "shade": 5}],
                          "text": "est. $12.00 instead of $18.00 on Opus 5.5", "key": []}
@@ -2223,7 +2229,7 @@ def main() -> int:
           ([r["id"] for r in ds_ans["board"]["rows"]], ds_ans["board"]["more"], ds_ans["chips"]["agents"]))
     ds_grey = router.live_answer(ds_proj, dict(CFG, live=dict(CFG["live"], count_types=[])), session="sess-d", folder=ds_tr, now=T0 + 100, use_cache=False)
     seen_live.append(ds_grey)
-    check(ds_grey["ticker"]["text"] == "models picked for 4 agents" and ds_grey["board"]["dash"]["cost"] is None
+    check(ds_grey["ticker"]["text"] == "0% saved" and ds_grey["board"]["dash"]["cost"] is None
           and ds_grey["board"]["dash"]["tiles"][0] == {"value": "no estimate", "label": "yet", "tone": "plain"}
           and ds_grey["board"]["dash"]["tiles"][1] == {"value": "4 agents", "label": "got a fitting model", "tone": "plain"}
           and ds_grey["board"]["dash"]["mix"]["key"][0]["text"] == "Sonnet 5.5 \u00b7 3 routine"
@@ -2264,7 +2270,7 @@ def main() -> int:
           and many_d["cost"]["pieces"] == [{"cells": 28, "shade": 0}] and many_d["cost"]["text"].endswith("on your chat")
           and many_d["tiles"][0] == {"value": "same cost", "label": "as on your chat's model", "tone": "plain"}
           and many_d["tiles"][1]["label"] == "got a fitting model \u00b7 2 working"
-          and many_d["tiles"][2] == {"value": "3 kept strong", "label": "harder or risky work on Opus 5.5", "tone": "plain"},
+          and many_d["tiles"][2] == {"value": "3 kept strong", "label": "harder work stayed on Opus 5.5", "tone": "plain"},
           "more than four models: the first three and `other`, cells by largest remainder; a cost equal to the baseline fills the bar",
           many_d)
     skew_ = router._share_cells(28, [100, 1])
@@ -2297,7 +2303,7 @@ def main() -> int:
     cells17 = [c_ for a_ in seen_live for c_ in strings_in([a_["board"]["rows"], a_["board"]["total"]])]
     said17 = [s_ for s_ in said17 if "est." in s_ or not any(s_.rstrip(" \u25b2\u25bc").endswith(c_) for c_ in cells17 if c_)]
     check(len(seen_live) > 15 and any("$" in s_ for s_ in said17) and all("est." in s_ for s_ in said17 if "$" in s_)
-          and any("$" in c_ for c_ in cells17) and all(a_["board"]["note"].startswith("Estimates: ") for a_ in seen_live if a_["board"].get("note"))
+          and any("$" in c_ for c_ in cells17) and all(a_["board"]["note"].startswith("Estimates at list prices") for a_ in seen_live if a_["board"].get("note"))
           and all(s_.endswith("% saved") for s_ in shown17 if "%" in s_) and not any("tokens saved" in s_.lower() for s_ in said17 + sources17)
           and "nobody may see" not in json.dumps(seen_live) and "nobody may see" not in cmd_tx
           and "nobody may see" not in lv_cache.read_text(encoding="utf-8")
@@ -2404,7 +2410,7 @@ def main() -> int:
     check(router.status_line(True, None) == f"\u25cf Auto model: On {D} agents only {D} /routing"
           and router.status_line(False, None) == f"\u25cb Auto model: Off {D} /routing"
           and router.status_line(True, up) == f"\u25cf Auto model: On {D} est. +$0.31 \u25b2 {D} /routing"
-          and ra["line"] == f"\u25cf Auto model: On {D} agents only {D} /routing" and ra["band"] == "compact" and ra["words"]["close"] == "Close"
+          and ra["line"] == f"\u25cf Auto model: On {D} agents only {D} /routing" and ra["band"] == "row" and ra["words"]["close"] == "Close"
           and "/routing close" in ra["words"]["usage"] and rv1["line"].startswith(f"\u25cf Auto model: On {D} ") and "% saved" in rv1["line"] and rv1["line"].endswith(f" {D} /routing"),
           "the row as one status line: the router's words, with the figure when there is one, and the word that opens the rest", (ra["line"], rv1["line"]))
 
@@ -2427,7 +2433,7 @@ def main() -> int:
                                                             "tasks": [{"status": "done"}]}}
     rt_on = {"on": True, "can_switch": True}
     one_tk = router.live_ticker(one_st, CFG, rt_on)
-    check(one_tk["text"] == "model picked for 1 agent" and router.live_ticker(dict(one_st, complete=False), CFG, rt_on) is None
+    check(one_tk["text"] == "0% saved" and router.live_ticker(dict(one_st, complete=False), CFG, rt_on) is None
           and router.live_ticker(one_st, CFG, {"on": True, "can_switch": False}) is None,
           "the ticker's no-estimate text is singular for one agent; no figure while records are read or when it cannot switch", one_tk)
 
@@ -2461,7 +2467,7 @@ def main() -> int:
     idle_cfg_line = lambda m: pu_idle["line"].replace("\u25cf", m, 1)
     check(pu_idle["pulse"] == {"lines": [idle_cfg_line(m) for m in IDLE], "ms": 700, "for_ms": 0} and "working" not in pu_idle["line"]
           and lv_grey["pulse"]["ms"] == 700 and lv_grey["pulse"]["for_ms"] == 0 and len(lv_grey["pulse"]["lines"]) == 4
-          and lv_grey["pulse"]["lines"][2].startswith(DOTOFF + " Auto model: On") and "models picked for 2 agents" in lv_grey["pulse"]["lines"][0],
+          and lv_grey["pulse"]["lines"][2].startswith(DOTOFF + " Auto model: On") and "0% saved" in lv_grey["pulse"]["lines"][0],
           "with an estimate and nothing working, or only a count: the calm dot over the current line", (pu_idle["pulse"], lv_grey["pulse"]))
     odd_rules = [dict(CFG, band=dict(CFG["band"], pulse="no")), dict(CFG, band=dict(CFG["band"], pulse=0)),
                  dict(CFG, live=dict(CFG["live"], pulse_ms="fast")), dict(CFG, live=dict(CFG["live"], pulse_ms=True)),
@@ -2496,7 +2502,7 @@ def main() -> int:
     bad_cols = [dict(CFG, live=dict(CFG["live"], columns=c)) for c in ([{"key": "title"}], [{"key": "title", "width": None}], [1], [])]
     drawn = [router.live_lines(router.live_answer(rv_proj, c, session="sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["board"]) for c in bad_cols]
     check(all(router.live_rules(c)["columns"] == CFG["live"]["columns"] for c in bad_cols) and all(len(d) >= 4 for d in drawn)
-          and router.band_rules({"band": "never"}) == {} and router.routing_state(rv_proj, env=quiet)["band"] == "compact",
+          and router.band_rules({"band": "never"}) == {} and router.routing_state(rv_proj, env=quiet)["band"] == "row",
           "columns that cannot be drawn, or a `band` of the wrong kind, in someone's rules file: the shipped ones stand and nothing raises")
 
     out_dir = pathlib.Path(tempfile.mkdtemp(prefix="live-outside-")).resolve()
@@ -2553,11 +2559,11 @@ def main() -> int:
     check(rc_on == {"main": chip("Lymbix-AI: On", "good"), "agents": None, "frames": [], "steady": ["\u25cf", ""], "ms": 0, "for_ms": 0}
           and rc_off == {"main": chip("Lymbix-AI: Off"), "agents": None, "frames": [], "steady": ["\u25cb", ""], "ms": 0, "for_ms": 0},
           "`routing --json` prints small chips for the first draw: the main button from the switch alone, no agents button, no motion", (rc_on, rc_off))
-    check(CFG["band"]["show"] == "compact" and router.band_show({}) == "compact"
-          and all(router.band_show({"band": {"show": v}}) == v for v in ("compact", "line", "always", "when_off", "never"))
-          and all(router.band_show({"band": {"show": v}}) == "compact" for v in (5, None, ["line"], "sideways", True))
-          and router.band_show({"band": "never"}) == "compact"
-          and router.routing_state(rv_proj, env=quiet)["band"] == "compact",
+    check(CFG["band"]["show"] == "row" and router.band_show({}) == "row"
+          and all(router.band_show({"band": {"show": v}}) == v for v in ("row", "compact", "line", "always", "when_off", "never"))
+          and all(router.band_show({"band": {"show": v}}) == "row" for v in (5, None, ["line"], "sideways", True))
+          and router.band_show({"band": "never"}) == "row"
+          and router.routing_state(rv_proj, env=quiet)["band"] == "row",
           "`band.show`: shipped `compact`; the five values stand; a missing value, one of the wrong kind or a `band` of the wrong kind gives `compact`")
 
     # the join between the two halves: every field the row's module declares for the router's two answers
@@ -2590,9 +2596,11 @@ def main() -> int:
             return {n for n, q in re.findall(r"^  (\w+)(\??):", many.group(1), re.M) if q}
         one = re.search(r"^export type " + type_name + r" = \{(.*)\}\s*$", decl, re.M)
         return {n for n, q in re.findall(r"(\w+)(\??):", one.group(1)) if q} if one else set()
-    opt_ = {"Line": {"state", "status", "status_tone"}, "About": {"icon"}, "Board": {"totals"}, "Ticker": {"detail"}}
+    opt_ = {"Line": {"state", "status", "status_tone"}, "About": {"icon"}, "Board": {"totals"}, "Ticker": {"detail"},
+            "Routing": {"activity", "figure", "about_note"}, "Live": {"activity"},
+            "Words": {"on_short", "off_short", "ready", "paused", "show", "hidden", "mode"}}
     printed_ = {"Line": set(full["board"]["rows"][0]), "About": set(full["routing"]["about"][0]), "Board": set(full["board"]),
-                "Ticker": set(full["ticker"])}
+                "Ticker": set(full["ticker"]), "Routing": set(full["routing"]), "Live": set(full), "Words": set(full["routing"]["words"])}
     gaps["OptionalFields"] = set().union(*[{f"{t_}.{f_}" for f_ in want if f_ not in optional(t_) or f_ not in printed_[t_]}
                                           for t_, want in opt_.items()])
     gaps["Currency"] = declared("Currency") - set(full["routing"]["currency"])
@@ -2646,7 +2654,7 @@ def main() -> int:
     zero_tk = router.live_ticker(words_st(0.0, 5.0, gain_t), CFG, rt_ok)
     loss_tk = router.live_ticker(loss_st, CFG, rt_ok)
     one_loss = router.live_ticker(words_st(-0.5, 5.0, [wt(1, "claude-opus-5-5", -0.5)], move="down"), CFG, rt_ok)
-    check(zero_tk == {"text": "models picked for 3 agents", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
+    check(zero_tk == {"text": "0% saved", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
           and loss_tk == {"text": "est. $1.19 more", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": True,
                           "detail": "stronger model for 2 harder tasks"}
           and one_loss["detail"] == "stronger model for 1 harder task"
@@ -2659,10 +2667,10 @@ def main() -> int:
     d_inr = router.live_dash(gain_st, inr)
     check(d_gain["tiles"] == [{"value": "34% saved", "label": "est. $184.77", "tone": "good", "arrow": "\u25b2", "arrow_tone": "good"},
                               {"value": "3 agents", "label": "got a fitting model", "tone": "plain"},
-                              {"value": "1 kept strong", "label": "harder or risky work on Opus 5.5", "tone": "plain"}]
+                              {"value": "1 kept strong", "label": "harder work stayed on Opus 5.5", "tone": "plain"}]
           and d_zero["tiles"][0] == {"value": "same cost", "label": "as on your chat's model", "tone": "plain"}
           and d_loss["tiles"][0] == {"value": "est. $1.19 more", "label": "stronger model for 2 harder tasks", "tone": "plain"}
-          and d_loss["tiles"][2] == {"value": "2 kept strong", "label": "harder or risky work on Opus 5.5", "tone": "plain"}
+          and d_loss["tiles"][2] == {"value": "2 kept strong", "label": "harder work stayed on Opus 5.5", "tone": "plain"}
           and d_none["tiles"][0] == {"value": "no estimate", "label": "yet", "tone": "plain"}
           and d_inr["tiles"][0]["label"].startswith("est. \u20b9") and "$" not in json.dumps(d_inr["tiles"]),
           "the board's tiles: the saving in percent then money, same cost, est. ... more with the count; the third tile counts agents kept on the strongest model", d_gain["tiles"])
@@ -2670,7 +2678,7 @@ def main() -> int:
     other_ladder = dict(CFG, ladder=[["haiku", "low"], ["sonnet", "high"]])
     check(all_light["tiles"][2] == {"value": "all routine", "label": "none needed the stronger model", "tone": "plain"}
           and router.live_dash(gain_st, other_ladder)["tiles"][2]["value"] == "2 kept strong"
-          and router.live_dash(gain_st, other_ladder)["tiles"][2]["label"] == "harder or risky work on Sonnet 5.5",
+          and router.live_dash(gain_st, other_ladder)["tiles"][2]["label"] == "harder work stayed on Sonnet 5.5",
           "the strongest model is read from the router's own ladder (its last rung), never a literal")
     mixed = [wt(1, "claude-opus-5-5", 1.0), wt(2, "claude-sonnet-5-5", 1.0), wt(3, "claude-sonnet-5-5", 1.0, "not_routed"),
              wt(4, "claude-sonnet-5-5", 1.0, "did_not_start"), dict(wt(5, "claude-sonnet-5-5", 0.0), saved_usd=None),
@@ -2690,7 +2698,7 @@ def main() -> int:
           and [r["saved"] for r in lv_one["board"]["rows"]] == ["no estimate", "$0.30 more", "no estimate", "no estimate", "+$3.95"]
           and lv_loss["board"]["head"].startswith("Live \u00b7 this chat \u00b7 your chat runs on ")
           and all("est." not in r["saved"] for r in gl) and "est." not in lv_one["board"]["total"]["saved"]
-          and lv_one["board"]["note"] == "Estimates: the same work on your chat's model, at list prices. Not your bill."
+          and lv_one["board"]["note"] == "Estimates at list prices. Not your bill."
           and board_of(lv_proj, CFG, "sess-9", lv_tr, 120)["board"]["head"] in ("Live \u00b7 this chat", lv_one["board"]["head"]),
           "the board's head, the rows' cells (no `est.` on each, `$0.30 more` for a cost above the chat's model) and the note")
     inr_board = router.live_board(dict(gain_st, rows={t["id"]: {"title": "t", "model": "sonnet", "effort": "high", "order": i} for i, t in enumerate(gain_t)},
@@ -2699,7 +2707,7 @@ def main() -> int:
     inr_cells = [r["saved"] for r in inr_board["rows"]] + [inr_board["total"]["saved"]]
     check(inr_cells[1] == "+\u20b9" + format(round(184.77 * 92.5, 2), ",.2f") and inr_cells[0] == "same cost"
           and inr_board["total"]["saved"] == inr_cells[1] and "est." not in " ".join(inr_cells)
-          and inr_board["note"].startswith("Estimates: the same work on your chat's model, at list prices. Not your bill. Shown in \u20b9 at US$1 = "),
+          and inr_board["note"] == "Estimates at list prices. Not your bill." and inr_board["currency_note"].startswith("Shown in \u20b9 at US$1 = "),
           "the rows' cells in rupees: a plus and the rupee sign, `same cost` for zero; the currency tail follows the note", inr_cells)
     no_tok = dict(CFG, live=dict(CFG["live"], columns=[c for c in CFG["live"]["columns"] if c["key"] != "tokens"]))
     check(all("\u00b7" not in r["model"] for r in lv_one["board"]["rows"]) and lv_one["board"]["rows"][0]["model"] != ""
@@ -2716,19 +2724,27 @@ def main() -> int:
     st_on, st_off = {"on": True, "name": "Lymbix-AI"}, {"on": False, "name": "Lymbix-AI"}
     ab_on, ab_off = router.about_items(st_on, CFG), router.about_items(st_off, CFG)
     bad_about = [dict(CFG, band=dict(CFG["band"], about_on=v)) for v in ("text", [], [{"label": "x"}], [{"label": 1, "text": "y"}], None, [["a", "b"]], {"label": "a", "text": "b"})]
-    check([x["label"] for x in ab_on] == ["What you get", "Safe", "Tested", "Private", "Numbers"]
-          and ab_on[1]["text"] == "Your main chat is never changed. Switch Lymbix-AI off in the list at any time."
-          and ab_on[3]["text"] == "No tracking. Nothing about your work is sent to Lymbix-AI."
-          and "20 of 21 real bug fixes for 13% less" in ab_on[2]["text"] and "{name}" not in json.dumps(ab_on + ab_off) and "{on}" not in json.dumps(ab_on + ab_off)
-          and [x["label"] for x in ab_off] == ["Off", "Safe", "Turn on"]
+    note_on = "Savings are estimates at list prices in your currency, not your bill. Today and month totals count this folder's chats."
+    acme_cfg = dict(CFG, band=dict(CFG["band"], name="Acme", about_on=[{"label": "", "text": "{name} picks."}]))
+    check([x["label"] for x in ab_on] == ["What you get.", "Safe.", "Tested.", "Private."]
+          and [x["icon"] for x in ab_on] == ["spark", "shield", "flask", "lock"]
+          and ab_on[0]["text"].startswith("Side tasks (agents) each get a model that fits")
+          and ab_on[1]["text"] == "Your main chat is never changed. Switch Lymbix-AI off at any time."
+          and ab_on[2]["text"] == "SWE-bench Verified pilot (Princeton, OpenAI): the same 20 of 21 bug fixes solved for 13% less."
+          and ab_on[3]["text"] == "No tracking. Lymbix-AI sends nothing anywhere on its own."
+          and router.about_note(st_on, CFG) == note_on and router.about_note(st_off, CFG) == ""
+          and "{name}" not in json.dumps(ab_on + ab_off) and "{on}" not in json.dumps(ab_on + ab_off)
+          and [x["label"] for x in ab_off] == ["Off.", "Safe.", "Turn on."]
           and ab_off[0]["text"] == "Lymbix-AI is off in this folder: agents run on your main chat's model."
-          and ab_off[2]["text"] == 'Pick "On (agents only)" to give each agent a fitting model.'
+          and ab_off[2]["text"] == 'Choose "On (agents only)" to give each agent a fitting model.'
           and all(router.about_items(st_on, c) == ab_on for c in bad_about)
-          and router.about_items(dict(st_on, name="Acme"), dict(CFG, band=dict(CFG["band"], name="Acme", about_on=[{"label": "", "text": "{name} picks."}])))
-          == [{"label": "", "text": "Acme picks.", "icon": ""}]
-          and router.explain_lines(dict(st_on, name="Acme"), dict(CFG, band=dict(CFG["band"], about_on=[{"label": "", "text": "{name} picks."}]))) == ["Acme picks."]
-          and router.explain_lines(st_on, CFG) == [f"{x['label']}: {x['text']}" for x in ab_on],
-          "\"What is this?\": `about` on and off with {name} and {on} filled; a malformed `band.about_on` is passed over; `explain` is the same content as strings", ab_off)
+          and all(router.about_note(st_on, dict(CFG, band=dict(CFG["band"], about_note_on=v))) == note_on for v in (5, None, ["a"], {"a": 1}))
+          and router.about_note(st_on, dict(CFG, band=dict(CFG["band"], about_note_on=""))) == ""
+          and router.about_items(dict(st_on, name="Acme"), acme_cfg) == [{"label": "", "text": "Acme picks.", "icon": ""}]
+          and router.explain_lines(dict(st_on, name="Acme"), acme_cfg) == ["Acme picks.", note_on]
+          and router.explain_lines(st_on, CFG) == [f"{x['label']} {x['text']}" for x in ab_on] + [note_on]
+          and router.explain_lines(st_off, CFG) == [f"{x['label']} {x['text']}" for x in ab_off],
+          "\"What is this?\": four points with an icon and the note on; three points and no note off; {name} and {on} filled; a malformed `band.about_on` or note is passed over; `explain` is the points as `label text` and then the note", ab_off)
     check(router.live_chips(True, 3, True, 0, CFG)["main"] == {"text": "Lymbix-AI: On", "tone": "good"}
           and router.live_chips(True, 3, True, 1, CFG)["main"]["text"] == "Lymbix-AI: On"
           and router.live_chips(False, 0, True, 0, CFG)["main"]["text"] == "Lymbix-AI: Off"
@@ -2738,6 +2754,35 @@ def main() -> int:
     words_all = json.dumps([d_gain, d_loss, d_zero, d_gap, ab_on, ab_off, loss_tk, lv_one["board"]["head"], lv_one["board"]["note"]]).lower()
     check(not any(w_ in words_all for w_ in ("routed", "tokens", "api list", "helper", "failed", "refused")),
           "no jargon or failure words in what an ordinary user reads: routed, tokens, API list prices, helper, failed")
+
+    print("== the row (0.15.0): one full row, its words, what is going on, the figure at zero")
+    ra_on = router.routing_answer({"on": True, "name": "Lymbix-AI", "can_switch": True}, CFG)
+    ra_off = router.routing_answer({"on": False, "name": "Lymbix-AI", "can_switch": True}, CFG)
+    wanted_words = {"on_short": "On", "off_short": "Off", "ready": "Ready", "paused": "Paused", "show": "Show", "hidden": "Lymbix-AI hidden", "mode": "Change"}
+    check(all(ra_on["words"][k] == v for k, v in wanted_words.items())
+          and all(k in ra_on["words"] for k in ("help", "help_open", "live", "live_open", "link", "on", "off", "close", "broken", "stale", "usage"))
+          and router.routing_words({"on": True, "name": "Acme"}, CFG)["words"]["hidden"] == "Acme hidden",
+          "the new words (On, Off, Ready, Paused, Show, `{name} hidden`, Change) are there beside every old one, and `hidden` takes the name")
+    check(router.BAND_SHOWS == ("row", "compact", "line", "always", "when_off", "never") and router.band_show({}) == "row"
+          and all(router.band_show({"band": {"show": v}}) == v for v in router.BAND_SHOWS)
+          and router.band_show({"band": {"show": "tiny"}}) == "row" and CFG["band"]["show"] == "row" and "row" in CFG["band"]["_about"]
+          and router.status_line(True, None) == "\u25cf Auto model: On \u00b7 agents only \u00b7 /routing"
+          and router.live_chips(True, 3, True, 0, dict(CFG, band=dict(CFG["band"], show="compact")))["main"]["text"] == "Lymbix-AI: On",
+          "`band.show: \"row\"` is the shipped form and every one of the six values is answered; the five older forms still answer as before")
+    check(ra_on["activity"] == {"text": "Ready", "tone": "plain"} and ra_off["activity"] == {"text": "Paused", "tone": "plain"}
+          and pu_idle["activity"] == {"text": "Ready", "tone": "plain"} and lv_one["activity"] == {"text": "2 agents working", "tone": "good"}
+          and off_now["activity"] == {"text": "Paused", "tone": "plain"}
+          and board_of(lv_proj, CFG, "sess-1", lv_tr, 120)["activity"]["tone"] in ("good", "plain"),
+          "`activity`: Ready or Paused in `routing --json`; `N agents working` (good), Ready or Paused in `live --json`", (pu_idle["activity"], lv_one["activity"], off_now["activity"]))
+    zero_fig = {"text": "0% saved", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
+    check(ra_on["figure"] == zero_fig and ra_off["figure"] is None and pu_idle["routing"]["figure"] == zero_fig
+          and router.live_ticker(words_st(0.0, 5.0, gain_t), CFG, rt_ok) == zero_fig
+          and router.live_ticker(dict(words_st(0.0, 5.0, gain_t), numbers=dict(words_st(0.0, 5.0, gain_t)["numbers"], total=dict(words_st(0.0, 5.0, gain_t)["numbers"]["total"], with_estimate=0))), CFG, rt_ok) == zero_fig,
+          "the figure with nothing saved yet, or exactly zero, is `0% saved` in plain tone with no arrow and `estimate` false; `routing --json` has it as `figure` (null when off)")
+    check(lv_one["board"]["note"] == "Estimates at list prices. Not your bill." and lv_one["board"]["currency_note"] == ""
+          and router.live_dash(gain_st, CFG)["tiles"][2]["label"] == "harder work stayed on Opus 5.5"
+          and router.live_dash(words_st(2.0, 5.0, [wt(1, "claude-sonnet-5-5", 2.0)]), CFG)["tiles"][2]["label"] == "none needed the stronger model",
+          "the board's note has no currency tail, and the third tile reads `harder work stayed on Opus 5.5`")
 
     print("== ledger: totals for today and this month, the bars' words, the rows' state")
     import datetime as dt_
@@ -2975,9 +3020,10 @@ def main() -> int:
         board = json.dumps(inr_live["board"], ensure_ascii=False)
         check(inr_live["numbers"] == usd_live["numbers"] and "₹" in board and "$" not in board.replace("US$1", "")
               and inr_live["board"]["total"]["saved"] != usd_live["board"]["total"]["saved"] and inr_live["routing"]["currency"]["shown"] == "INR"
-              and inr_live["board"]["note"].endswith(" Shown in \u20b9 at US$1 = \u20b992.50 (1 Dec 2026).")
-              and usd_live["board"]["note"] == "Estimates: the same work on your chat's model, at list prices. Not your bill."
-              and router.live_answer(rv_proj, ccfg("AED"), session="sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["board"]["note"].endswith(" Shown in AED at US$1 = AED 3.6725 (1 Dec 2026).") and (inr_live["ticker"] or {"detail": "₹"})["detail"].count("₹") == 1 and inr_live["ticker"]["detail"].startswith("est. ₹")
+              and inr_live["board"]["note"] == "Estimates at list prices. Not your bill." and inr_live["board"]["currency_note"] == "Shown in \u20b9 at US$1 = \u20b992.50 (1 Dec 2026)."
+              and router.live_lines(inr_live["board"])[-1].endswith(" Shown in \u20b9 at US$1 = \u20b992.50 (1 Dec 2026).")
+              and usd_live["board"]["note"] == "Estimates at list prices. Not your bill."
+              and router.live_answer(rv_proj, ccfg("AED"), session="sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["board"]["currency_note"].endswith("Shown in AED at US$1 = AED 3.6725 (1 Dec 2026).") and (inr_live["ticker"] or {"detail": "₹"})["detail"].count("₹") == 1 and inr_live["ticker"]["detail"].startswith("est. ₹")
               and router.live_lines(usd_live["board"]) == router.live_lines(router.live_answer(rv_proj, ccfg("USD"), session="sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["board"]),
               "a live board in rupees: every figure in rupees, the numbers behind it still US dollars", board[:300])
     finally:

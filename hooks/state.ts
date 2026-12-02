@@ -14,6 +14,9 @@ const board = atom({ plugin: 'lymbix-ai', key: 'board' } as const, NO_BOARD, { s
 const open = atom({ plugin: 'lymbix-ai', key: 'open' } as const, '')
 // Which step of the small row's motion is drawn: an index into `chips.frames`, or -1 for the steady marks.
 const step = atom({ plugin: 'lymbix-ai', key: 'beat' } as const, -1)
+// The `row` form: whether the switch's choices are open in the row, and whether the row is folded away.
+const choosing = atom({ plugin: 'lymbix-ai', key: 'choosing' } as const, false)
+const folded = atom({ plugin: 'lymbix-ai', key: 'folded' } as const, false)
 
 // What is open, as this copy of the module last wrote it; `null` until it has. A read of `$.state` in a hook that
 // is still running (an agent call's hook runs for minutes) answers as the state stood when that hook first read
@@ -32,18 +35,41 @@ async function setOpen($: EngineInterface, next: (was: string) => string) {
   await update($, open, () => value)
 }
 
+// The two flags of the `row` form, as this copy of the module last wrote them (`null` until it has). A value that has
+// not changed is never written: every write of a value the row read draws the row again.
+let choosingNow: boolean | null = null
+let foldedNow: boolean | null = null
+
+async function setChoosing($: EngineInterface, value: boolean) {
+  if ((choosingNow ?? (await read($, choosing))) !== value) {
+    await update($, choosing, () => value)
+  }
+
+  choosingNow = value
+}
+
+async function setFolded($: EngineInterface, value: boolean) {
+  if ((foldedNow ?? (await read($, folded))) !== value) {
+    await update($, folded, () => value)
+  }
+
+  foldedNow = value
+}
+
 const isSame = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 // All of it at once, for the drawing: each read here is what draws the row again after a write.
 export async function see($: EngineInterface) {
-  const [nowRow, nowBoard, nowOpen, nowStep] = await Promise.all([
+  const [nowRow, nowBoard, nowOpen, nowStep, nowChoosing, nowFolded] = await Promise.all([
     read($, row),
     read($, board),
     read($, open),
     read($, step),
+    read($, choosing),
+    read($, folded),
   ])
 
-  return { row: nowRow, board: nowBoard, open: nowOpen, beat: nowStep }
+  return { row: nowRow, board: nowBoard, open: nowOpen, beat: nowStep, choosing: nowChoosing, folded: nowFolded }
 }
 
 export async function getRow($: EngineInterface) {
@@ -303,6 +329,8 @@ export async function isOpen($: EngineInterface, part: string) {
 // Opens one part under the row. The other one closes, so the row never holds both.
 export async function show($: EngineInterface, part: string) {
   await setOpen($, () => part)
+  await setChoosing($, false)
+  await setFolded($, false)
   await showLine($)
 }
 
@@ -321,6 +349,10 @@ export async function hide($: EngineInterface, part: string) {
 export async function openRow($: EngineInterface) {
   const band = (await read($, row)).answer?.band
 
+  if (band === 'row') {
+    await setFolded($, false)
+  }
+
   if ((band === 'line' || band === 'compact') && (await whatIsOpen($)) === '') {
     await show($, 'row')
   }
@@ -330,4 +362,34 @@ export async function openRow($: EngineInterface) {
 export async function shut($: EngineInterface) {
   await setOpen($, () => '')
   await showLine($)
+}
+
+// The `row` form: the switch's choices open in the row, or close again.
+export async function toggleChoices($: EngineInterface) {
+  await setChoosing($, !(choosingNow ?? (await read($, choosing))))
+}
+
+export async function closeChoices($: EngineInterface) {
+  await setChoosing($, false)
+}
+
+// The `row` form's one close control: with the choices open it closes them; with a drawer open it closes that;
+// with nothing open it folds the row away. Says which of the three it did.
+export async function closeBand($: EngineInterface) {
+  if (choosingNow ?? (await read($, choosing))) {
+    await setChoosing($, false)
+
+    return 'choices'
+  }
+
+  if ((await whatIsOpen($)) !== '') {
+    await setOpen($, () => '')
+    await showLine($)
+
+    return 'drawer'
+  }
+
+  await setFolded($, true)
+
+  return 'row'
 }

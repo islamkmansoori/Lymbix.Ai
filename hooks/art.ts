@@ -27,6 +27,7 @@ const ICONS: Record<string, string> = {
   figures: line(GREEN, '<path d="M3 13 V9 M8 13 V3.5 M13 13 V6.5"/>'),
   pause: line(GREY, '<path d="M6 3.5 V12.5 M10 3.5 V12.5"/>'),
   starting: line(GREEN, '<circle cx="8" cy="8" r="5.5"/><path d="M8 5 V8 L10 9.5"/>'),
+  pulse: line(GREEN, '<path d="M1.5 8 H4.5 L6 4 L8.5 12 L10 8 H14.5"/>'),
   working: line(GREEN, '<path d="M8 2.5 A5.5 5.5 0 1 1 2.5 8"/><path d="M2.5 4.5 V8 H6"/>'),
   done: line(GREY, '<circle cx="8" cy="8" r="5.5"/><path d="M5.7 8.1 L7.3 9.7 L10.4 6.4"/>'),
   stopped: line(GREY, '<circle cx="8" cy="8" r="5.5"/><rect x="6" y="6" width="4" height="4" rx="0.8" fill="#8a8a8a" stroke="none"/>'),
@@ -65,4 +66,50 @@ export const bar = (
     .join('')
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><clipPath id="r"><rect width="${width}" height="${height}" rx="${height / 2}"/></clipPath><g clip-path="url(#r)">${rects}</g></svg>`
+}
+
+// The characters of a text that may not stand in the markup as they are.
+const escapeMarkup = (text: string) =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+// One line of small monospace text, drawn as a picture (the panel's own text color, a little faded, with a dotted
+// line under it). `alt` of the element that shows it is the same text.
+export const wordsWidth = (text: string) => Math.round([...text].length * 7.25 + 2)
+
+export const words = (text: string, opts: { underline?: boolean } = {}): string => {
+  const width = wordsWidth(text)
+  const underline =
+    opts.underline === false
+      ? ''
+      : `<line x1="1" y1="14.5" x2="${width - 1}" y2="14.5" stroke="currentColor" stroke-opacity="0.75" stroke-width="1" stroke-dasharray="1 2"/>`
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} 16" width="${width}" height="16"><text x="1" y="12" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="currentColor" fill-opacity="0.75">${escapeMarkup(text)}</text>${underline}</svg>`
+}
+
+// How wide one character of a headline is, as a share of its size. Geometry only, an estimate.
+const share = (one: string) => {
+  if (/[0-9]/.test(one)) return 0.58
+  if (/[A-Z]/.test(one)) return 0.68
+  if (/[a-z]/.test(one)) return 0.54
+  if (one === ' ') return 0.3
+  if (one === '%') return 0.85
+  if (/[▲▼△▽↑↓←→▴▾$€£¥₹]/.test(one)) return 0.7
+  if (/[.,:;!?'"()[\]\-–—·/|+~*&#@_=<>]/.test(one)) return 0.3
+
+  return 0.6
+}
+
+// A figure as a headline picture: 17 pixels (or the size given), weight 600, the panel's own font. Green (light and dark) for the tone
+// `good`, the panel's text color otherwise.
+export const headlineWidth = (text: string, size = 17) =>
+  Math.round([...text].reduce((sum, one) => sum + share(one), 0) * size + 8)
+
+export const headline = (text: string, tone: string, size = 17, height = 24): string => {
+  const width = headlineWidth(text, size)
+  const fill =
+    tone === 'good'
+      ? 'fill="#0E8A6B" style="fill:light-dark(#0E8A6B, #19C37D)"'
+      : 'fill="currentColor"'
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><text x="4" y="${Math.round(height * 0.75)}" font-size="${size}" font-weight="600" ${fill}>${escapeMarkup(text)}</text></svg>`
 }

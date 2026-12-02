@@ -22,7 +22,19 @@ export type Words = {
   off?: string
   usage?: string
   close?: string
+  // The words of the `row` form: the switch's two states in a word (`On`, `Off`), what it is called, the two states of
+  // the agents, the two buttons of a folded row, and the dim words of a folded row. An older router sends none.
+  on_short?: string
+  off_short?: string
+  ready?: string
+  paused?: string
+  show?: string
+  hidden?: string
+  mode?: string
 }
+
+// What the agents are doing, in the router's words, and how it reads: `good` is drawn in the success color.
+export type Activity = { text: string; tone: Tone }
 
 // The currency the figures are shown in, as `routing --json` and `currency --json` send it. `value` is what the person
 // chose (`auto` or an ISO code), `shown` the code in use now, `symbol` how a figure starts, `rate` the units of it per
@@ -68,6 +80,11 @@ export type Routing = {
   // The explainer as labelled points, drawn one line each; the same content as `explain`, which an older copy of the
   // router sends alone (the module then draws `explain`).
   about?: About[]
+  // One more line under the sections of the explainer; empty or missing: none.
+  about_note?: string
+  // What the agents are doing (the `row` form), and the figure of the row for while the board has none.
+  activity?: Activity
+  figure?: Ticker | null
   // The row as one small status line, for while it is closed (`band` is `line`).
   line?: string
   // The row in its small form, for while it is closed (`band` is `compact`), before the board has answered.
@@ -177,6 +194,8 @@ export type Live = {
   line?: string
   pulse?: Pulse
   chips?: Chips
+  // The agents' activity, as `Routing.activity` but fresher (`row` form).
+  activity?: Activity
 }
 
 // The row: the router's last answer, or why there is none, and the router's own label for that.
@@ -196,6 +215,9 @@ declare module 'claude-code' {
       open: string
       // Which step of its motion the small row shows: an index into `chips.frames`, or -1 for the steady marks.
       beat: number
+      // Whether the switch's choices are open in the row (the `row` form), and whether the row is folded away.
+      choosing: boolean
+      folded: boolean
     }
   }
 }

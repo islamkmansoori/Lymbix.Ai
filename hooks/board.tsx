@@ -6,7 +6,7 @@ import type { EngineInterface, RenderInput, Timer } from 'claude-code'
 
 import type { Bar, BoardState, Column, Line, Tile, Tone } from '../types'
 import { askLive } from './ask'
-import { bar as barSvg, icon, svgOf } from './art'
+import { bar as barSvg, headline, headlineWidth, icon, svgOf } from './art'
 import { hide, isHidden, isOpen, isConfirming, show, startDelay } from './state'
 
 const PART = 'live'
@@ -127,7 +127,7 @@ export async function toggleBoard($: EngineInterface) {
 
 // Draws the board from the router's last answer: grey, with the router's sentence under it, when the call
 // after that answer failed.
-export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'>, now: BoardState, stale: string) {
+export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'>, now: BoardState, stale: string, isRowForm = false) {
   const table = $.ui.resolve(e)
   const { Box, Text } = table
   const Svg = svgOf(table, e.surface)
@@ -206,8 +206,10 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
   )
 
   const { dash } = board
+  const hasTotals = typeof board.totals === 'string' && board.totals !== ''
   // A tile: a filled rounded block, the figure (with its arrow) over what it is.
-  const tile = (one: Tile) => (
+  const tile = (one: Tile) =>
+    isRowForm ? rowTile(one) : (
     <Box
       flexDirection="column"
       paddingLeft={1}
@@ -228,14 +230,54 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
       </Box>
       <Text dimColor>{one.label}</Text>
     </Box>
-  )
+    )
+  // A tile of the `row` form: the same words, in a card of equal width with a thin grey line. On VS Code the figure
+  // is a picture (its words and arrow are its `alt`); elsewhere it is bold text as in every form.
+  const rowTile = (one: Tile) => {
+    const tone = isGrey ? 'plain' : one.tone
+    const words = one.arrow ? `${one.value} ${one.arrow}` : one.value
+
+    return (
+      <Box
+        flexDirection="column"
+        flexGrow={1}
+        width={12}
+        minWidth={10}
+        paddingTop={0.1}
+        paddingBottom={0.1}
+        paddingLeft={1}
+        paddingRight={1}
+        borderStyle="round"
+        borderColor="#80808040"
+        backgroundColor="background"
+      >
+        {Svg !== undefined && e.surface === 'vscode' ? (
+          <Svg source={headline(words, tone, 15, 20)} alt={words} width={headlineWidth(words, 15)} height={20} />
+        ) : (
+          <Box columnGap={1}>
+            <Text bold dimColor={isGrey} color={isGrey ? COLORS.plain : colorOf(one.tone)}>
+              {one.value}
+            </Text>
+            {one.arrow ? (
+              <Text dimColor={isGrey} color={isGrey ? COLORS.plain : colorOf(one.arrow_tone)}>
+                {one.arrow}
+              </Text>
+            ) : null}
+          </Box>
+        )}
+        <Text dimColor>{one.label}</Text>
+      </Box>
+    )
+  }
   // The pieces of a bar side by side, one colored run of blanks each, with the router's cell counts.
+  const barWidth = isRowForm ? 160 : 220
+  const barHeight = isRowForm ? 8 : 10
   const pieces = (bar: Bar) => {
     // Where the surface has a picture element: one rounded bar as a picture, with the same cells and shades.
-    const picture = Svg === undefined ? '' : barSvg(bar.pieces, shade => shadeColor(isGrey ? 0 : shade))
+    const picture = Svg === undefined ? '' : barSvg(bar.pieces, shade => shadeColor(isGrey ? 0 : shade), barWidth, barHeight)
 
     if (Svg !== undefined && picture !== '') {
-      return <Svg source={picture} alt={[bar.title, bar.text || bar.key.map(one => one.text).join(', ')].filter(Boolean).join(': ')} width={220} height={10} />
+      return <Svg source={picture} alt={[bar.title, bar.text || bar.key.map(one => one.text).join(', ')].filter(Boolean).join(': ')} width={barWidth} height={barHeight} />
     }
 
     return (
@@ -248,7 +290,29 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
   }
   // A bar's title, the bar and its words: on one line, or (a narrow row) the bar under its title.
   const isWide = e.props.bodyColumns >= SIDE_MIN_COLUMNS
-  const bar = (one: Bar) => (
+  // The `row` form: each bar is one row (a title of fixed width, the bar, then its words or else its key), wrapping
+  // only where the panel is too narrow.
+  const rowBar = (one: Bar) => (
+    <Box columnGap={1} alignItems="center" flexWrap="wrap">
+      <Box width={5}>
+        <Text dimColor wrap="truncate-end">
+          {one.title}
+        </Text>
+      </Box>
+      {pieces(one)}
+      {one.text ? (
+        <Text dimColor>{one.text}</Text>
+      ) : (
+        one.key.map(item => (
+          <Box columnGap={1}>
+            <Text color={shadeColor(isGrey ? 0 : item.shade)}>■</Text>
+            <Text dimColor>{item.text}</Text>
+          </Box>
+        ))
+      )}
+    </Box>
+  )
+  const bar = (one: Bar) => isRowForm ? rowBar(one) : (
     <Box flexDirection="column">
       <Box columnGap={1} flexDirection={isWide ? 'row' : 'column'}>
         <Box width={isWide ? TITLE_CELLS : undefined}>
@@ -288,7 +352,7 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
         </Box>
       ) : null}
       {dash === undefined ? null : (
-        <Box columnGap={TILE_GAP} flexWrap="wrap">
+        <Box columnGap={isRowForm ? 1 : TILE_GAP} flexWrap={isRowForm ? 'nowrap' : 'wrap'}>
           {dash.tiles.map(tile)}
         </Box>
       )}
@@ -297,10 +361,17 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
       {dash?.gap ? <Text dimColor>{dash.gap}</Text> : null}
       {board.empty ? <Text dimColor>{board.empty}</Text> : null}
       {board.rows.filter(hasWords).map(draw)}
-      {board.more ? <Text dimColor>{board.more}</Text> : null}
+      {board.more && !isRowForm ? <Text dimColor>{board.more}</Text> : null}
       {dash === undefined && board.total && hasWords(board.total) ? draw(board.total) : null}
-      {typeof board.totals === 'string' && board.totals !== '' ? <Text dimColor>{board.totals}</Text> : null}
-      {board.note ? <Text dimColor>{board.note}</Text> : null}
+      {isRowForm && (hasTotals || board.note) ? (
+        // one footer line: the totals at the left, the note at the right (it wraps on a narrow panel)
+        <Box justifyContent="space-between" flexWrap="wrap" columnGap={2}>
+          {hasTotals ? <Text dimColor>{board.totals}</Text> : null}
+          {board.note ? <Text dimColor>{board.note}</Text> : null}
+        </Box>
+      ) : null}
+      {!isRowForm && hasTotals ? <Text dimColor>{board.totals}</Text> : null}
+      {!isRowForm && board.note ? <Text dimColor>{board.note}</Text> : null}
       {said}
     </Box>
   )

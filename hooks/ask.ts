@@ -4,7 +4,7 @@
 // Nothing in this file decides or words anything, except the one sentence shown when no Python answers.
 import type { EngineInterface } from 'claude-code'
 
-import type { Board, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
+import type { Activity, Board, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
 import { getRow, keepLive, keepRouting, keepTrouble } from './state'
 
 const PYTHONS: readonly (readonly string[])[] = [['python3'], ['python'], ['py', '-3']]
@@ -151,6 +151,19 @@ const tidyBoard = (board: Board): Board => {
 const isAbout = (value: unknown) =>
   Array.isArray(value) && value.every(one => isRecord(one) && typeof one.label === 'string' && typeof one.text === 'string')
 
+// Whether `activity` is well formed: words and a tone.
+const isActivity = (value: unknown): value is Activity =>
+  isRecord(value) && typeof value.text === 'string' && isToneName(value.tone)
+
+// Whether a figure is well formed: its words, its arrow and its two tones are what the row is drawn from.
+const isFigure = (value: unknown) =>
+  value === null ||
+  (isRecord(value) &&
+    typeof value.text === 'string' &&
+    isToneName(value.tone) &&
+    (value.arrow === undefined || typeof value.arrow === 'string') &&
+    (value.arrow_tone === undefined || isToneName(value.arrow_tone)))
+
 // The figure as it is kept: a `detail` that is not a string is left out, and the rest stays.
 const tidyTicker = (ticker: Live['ticker']): Live['ticker'] => {
   if (ticker === null || ticker.detail === undefined || typeof ticker.detail === 'string') {
@@ -185,6 +198,27 @@ const tidy = (answer: Routing): Routing => {
   } else if (kept.about !== undefined) {
     // a point's `icon` that is not text is left out alone
     kept = { ...kept, about: kept.about.map(one => withoutBad(one, { icon: isText })) }
+  }
+
+  // The `row` form's fields: each one that is not well formed is left out alone.
+  if (kept.activity !== undefined && !isActivity(kept.activity)) {
+    const { activity: _left, ...rest } = kept
+
+    kept = rest
+  }
+
+  if (kept.figure !== undefined && !isFigure(kept.figure)) {
+    const { figure: _left, ...rest } = kept
+
+    kept = rest
+  } else if (kept.figure) {
+    kept = { ...kept, figure: tidyTicker(kept.figure) }
+  }
+
+  if (kept.about_note !== undefined && typeof kept.about_note !== 'string') {
+    const { about_note: _left, ...rest } = kept
+
+    kept = rest
   }
 
   return kept
@@ -317,6 +351,7 @@ export async function askLive($: EngineInterface) {
       ...(typeof answer.line === 'string' ? { line: answer.line } : {}),
       ...(isPulse(answer.pulse) ? { pulse: answer.pulse } : {}),
       ...(isChips(answer.chips) ? { chips: answer.chips } : {}),
+      ...(isActivity(answer.activity) ? { activity: answer.activity } : {}),
     })
 
     return typeof answer.refresh_ms === 'number' ? answer.refresh_ms : 0

@@ -115,7 +115,7 @@ def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, 
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -2688,6 +2688,7 @@ def routing_lines(st: Dict[str, Any]) -> List[str]:
 # shows is built here, from the name in the rules (`band.name`). An agent is a side task Claude starts (a subagent).
 ON_LABEL = "On (agents only)"
 OFF_LABEL = "Off"
+ZERO_SAVED = "0% saved"                # the figure while nothing is saved yet
 
 
 _SHIPPED_LIVE: List[Dict[str, Any]] = []   # the shipped `live` section, read once
@@ -2699,14 +2700,14 @@ def band_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return band if isinstance(band, dict) else {}
 
 
-BAND_SHOWS = ("compact", "line", "always", "when_off", "never")
+BAND_SHOWS = ("row", "compact", "line", "always", "when_off", "never")
 
 
 def band_show(cfg: Dict[str, Any]) -> str:
-    """How the row shows while closed (`band.show`). A missing value, or one that is not one of the five, gives the
-    shipped one (`compact`)."""
+    """How the row shows (`band.show`). A missing value, or one that is not one of the six, gives the shipped one
+    (`row`: one full row that is always there)."""
     v = band_rules(cfg).get("show")
-    return v if isinstance(v, str) and v in BAND_SHOWS else "compact"
+    return v if isinstance(v, str) and v in BAND_SHOWS else "row"
 
 
 def live_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -2763,10 +2764,23 @@ def about_items(st: Dict[str, Any], cfg: Dict[str, Any]) -> List[Dict[str, str]]
              "icon": x["icon"] if isinstance(x.get("icon"), str) else ""} for x in items]
 
 
+def about_note(st: Dict[str, Any], cfg: Dict[str, Any]) -> str:
+    """The line under the points of "What is this?" (`band.about_note_on`, `band.about_note_off`); something that is
+    not a text in someone's rules file gives the shipped one."""
+    key = "about_note_on" if st["on"] else "about_note_off"
+    v = band_rules(cfg).get(key)
+    if not isinstance(v, str):
+        about_items(st, cfg)                 # makes sure the shipped band is read
+        v = _SHIPPED_BAND[0].get(key) if _SHIPPED_BAND else ""
+        v = v if isinstance(v, str) else ""
+    return v.replace("{name}", st["name"]).replace("{on}", ON_LABEL)
+
+
 def explain_lines(st: Dict[str, Any], cfg: Dict[str, Any]) -> List[str]:
-    """What routing does here, as plain strings (`label: text`, or the text alone): `/routing help`,
-    `routing --explain` and an older module print these. They are the same content as `about`."""
-    return [f"{x['label']}: {x['text']}" if x["label"] else x["text"] for x in about_items(st, cfg)]
+    """What routing does here, as plain strings (`label text`, or the text alone): `/routing help`,
+    `routing --explain` and an older module print these. They are the same content as `about` and `about_note`."""
+    note = about_note(st, cfg)
+    return [f"{x['label']} {x['text']}" if x["label"] else x["text"] for x in about_items(st, cfg)] + ([note] if note else [])
 
 
 def routing_words(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -2780,9 +2794,13 @@ def routing_words(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
             "words": {"help": "What is this?", "help_open": "Hide", "live": "Live", "live_open": "Hide live",
                       "link": "GitHub", "on": "On", "off": "Off", "close": "Close", "broken": f"{name} is not working.",
                       "stale": "The board could not be updated. /routing says why.",
+                      "on_short": "On", "off_short": "Off", "ready": "Ready", "paused": "Paused", "show": "Show",
+                      "hidden": f"{name} hidden", "mode": "Change",
                       "usage": "Use /routing, /routing on, /routing off, /routing help, /routing live or /routing close."},
             "line": status_line(on, None),
-            "explain": explain_lines(st, cfg), "about": about_items(st, cfg),
+            "explain": explain_lines(st, cfg), "about": about_items(st, cfg), "about_note": about_note(st, cfg),
+            "activity": {"text": "Ready" if on else "Paused", "tone": "plain"},
+            "figure": {"text": ZERO_SAVED, "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""} if on else None,
             "timing": {"after_start_ms": int(live_rules(cfg)["after_start_ms"])}}
 
 
@@ -2862,7 +2880,8 @@ def routing_answer(st: Dict[str, Any], cfg: Dict[str, Any], said: str = "", ok: 
     filled only by a call that switched."""
     words = routing_words(st, cfg)
     return {**st, "value": words["value"], "choices": words["choices"], "flip": words["flip"], "words": words["words"],
-            "explain": words["explain"], "about": words["about"], "line": words["line"], "chips": routing_chips(st), "said": said, "timing": words["timing"], "ok": ok,
+            "explain": words["explain"], "about": words["about"], "about_note": words["about_note"],
+            "activity": words["activity"], "figure": words["figure"], "line": words["line"], "chips": routing_chips(st), "said": said, "timing": words["timing"], "ok": ok,
             "problem": problem, "currency": currency_block(cfg)}
 
 
@@ -4001,7 +4020,7 @@ def live_dash(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
             strong[label] = strong.get(label, 0) + 1
     if strong:
         kept = {"value": f"{sum(strong.values())} kept strong",
-                "label": "harder or risky work on " + sorted(strong.items(), key=lambda g: (-g[1], g[0]))[0][0],
+                "label": "harder work stayed on " + sorted(strong.items(), key=lambda g: (-g[1], g[0]))[0][0],
                 "tone": "plain"}
     else:
         kept = {"value": "all routine", "label": "none needed the stronger model", "tone": "plain"}
@@ -4106,12 +4125,13 @@ def live_board(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any],
                       "tone": "good" if some and tone_of(total["saved_usd"]) == "good" else "plain",
                       "arrow": LIVE_ARROWS[move], "arrow_tone": LIVE_TONES[move]}
     board["spark"] = _spark(num["series"], int(lv["spark_points"])) if some else ""
-    board["note"] = "Estimates: the same work on your chat's model, at list prices. Not your bill."
+    board["note"] = "Estimates at list prices. Not your bill."
     blk = currency_block(cfg)
+    board["currency_note"] = ""             # the rate: under "What is this?" in the row; the printed screens add it
     if blk["shown"] != "USD":
         own = blk["note"].split(f"{DOT} ", 1)[1].startswith("your own rate")
-        board["note"] += (f" Shown in {blk['symbol'].strip()} at US$1 = {fmt_rate(blk['rate'], cfg, blk['shown'])} "
-                          f"({'your own rate' if own else _date_words(blk['as_of'])}).")
+        board["currency_note"] = (f"Shown in {blk['symbol'].strip()} at US$1 = {fmt_rate(blk['rate'], cfg, blk['shown'])} "
+                                  f"({'your own rate' if own else _date_words(blk['as_of'])}).")
     board["dash"] = live_dash(st, cfg)
     board["totals"] = totals_line(num.get("periods"), cfg, datetime.date.fromtimestamp(time.time() if now is None else now))
     return board
@@ -4126,14 +4146,13 @@ def live_ticker(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any]
     if not st["complete"] or not st["found"] or not routed or not band_rules(cfg).get("ticker", True) \
             or not routing["on"] or not routing["can_switch"]:
         return None
+    zero = {"text": ZERO_SAVED, "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
     if not total["with_estimate"]:
-        return {"text": ("model" if routed == 1 else "models") + " picked for " + _count(routed, "agent"),
-                "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
+        return zero
     saved = float(total["saved_usd"])
     cents = round(saved, 2)
     if cents == 0:
-        return {"text": ("model" if routed == 1 else "models") + " picked for " + _count(routed, "agent"),
-                "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
+        return zero
     if cents > 0:
         return {"text": percent_saved(saved, total["baseline_usd"]), "tone": "good", "arrow": LIVE_ARROWS[total["move"]],
                 "arrow_tone": LIVE_TONES[total["move"]], "estimate": True, "detail": "est. " + fmt_money(saved, cfg)}
@@ -4158,7 +4177,7 @@ def live_lines(board: Dict[str, Any]) -> List[str]:
     out += [line(r) for r in board["rows"]]
     if board["more"]:
         out.append(board["more"])
-    return out + [line(board["total"]), board["note"]]
+    return out + [line(board["total"]), (board["note"] + " " + board.get("currency_note", "")).rstrip()]
 
 
 def _est_money(usd: float, cfg: Dict[str, Any]) -> str:
@@ -4293,8 +4312,10 @@ def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathli
     else:                        # on and ready: a breathing dot, with no limit (nothing has to be confirmed)
         pulse = {"lines": [status_line(True, ticker, n_work, m) for m in IDLE_MARKS], "ms": idle_ms, "for_ms": 0}
     refresh = int(lv["reading_ms"]) if not st["complete"] else int(float(lv["tick_seconds"]) * 1000) if busy else 0
+    activity = ({"text": _count(working, "agent") + " working", "tone": "good"} if routing["on"] and working > 0
+                else {"text": "Ready" if routing["on"] else "Paused", "tone": "plain"})
     return {"live": LIVE_FORMAT, "version": VERSION, "session": st["session"], "found": st["found"],
-            "complete": st["complete"], "routing": routing, "ticker": ticker,
+            "complete": st["complete"], "routing": routing, "ticker": ticker, "activity": activity,
             "line": status_line(bool(routing["on"]), ticker, n_work), "pulse": pulse,
             "chips": live_chips(bool(routing["on"]), int(st["numbers"]["total"]["routed"]), bool(st["complete"]), working, cfg),
             "board": live_board(st, cfg, routing, now), "numbers": st["numbers"], "refresh_ms": refresh,

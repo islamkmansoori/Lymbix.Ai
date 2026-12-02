@@ -7,7 +7,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { MARK, bar as barSvg, icon } from '../hooks/art'
+import { MARK, bar as barSvg, headline, icon, words, wordsWidth } from '../hooks/art'
 
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 const HOME = 'https://github.com/islamkmansoori/Lymbix.Ai'
@@ -201,6 +201,9 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     isRefused: false,
     isOff: false,
     band: 'always',
+    newWords: false, // the words of the `row` form, as the router of 0.15.0 sends them
+    routingExtra: {} as Record<string, unknown>, // more fields of the routing answer (the `row` form's)
+    liveExtra: {} as Record<string, unknown>, // more fields of the live answer
     pulse: null as { lines: string[]; ms: number; for_ms: number } | null,
     rowChips: null as unknown, // the same, as the row's own answer sends them
     chips: null as unknown, // the small row's buttons and marks, as the board sends them (none: left out)
@@ -239,8 +242,21 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
       broken: 'Lymbix is not working.',
       stale: STALE,
       usage: 'Use /routing, /routing on, /routing off, /routing help or /routing live.',
+      ...(world.newWords
+        ? {
+            close: 'Close',
+            on_short: 'On',
+            off_short: 'Off',
+            ready: 'Ready',
+            paused: 'Paused',
+            show: 'Show',
+            hidden: 'Lymbix-AI is hidden',
+            mode: 'Mode',
+          }
+        : {}),
     },
     explain: EXPLAIN,
+    ...world.routingExtra,
     ...(world.rowChips === null ? {} : { chips: world.rowChips }),
     said: '',
     timing: { after_start_ms: 1500 },
@@ -256,6 +272,7 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     ...SCENES[world.scene],
     ...(world.tweak === null ? {} : { board: world.tweak({ ...SCENES[world.scene].board }) }),
     ...(world.chips === null ? {} : { chips: world.chips }),
+    ...world.liveExtra,
     line: world.isOff ? OFF_LINE : world.pulse === null ? STEADY : world.pulse.lines[0],
     ...(world.isOff ? { pulse: { lines: [], ms: 0, for_ms: 0 } } : world.pulse === null ? {} : { pulse: world.pulse }),
     numbers: NUMBERS,
@@ -1695,4 +1712,460 @@ test('new fields of the wrong kind are dropped one by one and the row and the bo
   expect(await ui.find({ type: 'Text', text: '7' })).toBeUndefined() // the totals were dropped
   expect(await ui.find({ type: 'Text', text: NOTE })).toBeDefined()
   await ui.unmount()
+})
+
+// ---- the `row` form (band `row`): one horizontal row, its choices in place, and its two drawers ----
+
+const ABOUT_ROW = [
+  { label: 'What you get.', text: 'Agents run on a model that fits the task.', icon: 'spark' },
+  { label: 'Safe.', text: 'Your main chat is never changed.', icon: 'shield' },
+  { label: 'Honest.', text: 'Every figure is an estimate.', icon: 'figures' },
+  { label: 'Yours.', text: 'Switch it off in the list at any time.', icon: 'pause' },
+]
+const CURRENCY_ROW = {
+  value: 'auto',
+  shown: 'INR',
+  symbol: '₹',
+  rate: 92.5,
+  as_of: '2026-12-01',
+  detected: 'INR',
+  stale: false,
+  note: 'US$1 = INR 92.50',
+  choices: [
+    { value: 'auto', label: 'Automatic (₹ INR)' },
+    { value: 'AED', label: 'UAE dirham (AED)' },
+  ],
+}
+const GOOD_FIGURE = { text: '34% saved', tone: 'good', arrow: '▲', arrow_tone: 'good', detail: 'est. ₹17,091.50', estimate: true }
+const ACTIVITY = { text: '2 agents working', tone: 'good' }
+
+// What the row draws, as a list in drawing order: pictures by their alt, buttons by key, the rest by words.
+type Walker = {
+  findAll: (q: { type?: string }) => Promise<{ type: string; text?: string; key?: string; props: Record<string, any> }[]>
+}
+const walk = async (ui: Walker) =>
+  (await ui.findAll({})).flatMap(one =>
+    one.type === 'Svg'
+      ? [`svg:${one.props.alt}`]
+      : one.type === 'Button'
+        ? [`button:${one.props.key ?? one.key}`]
+        : one.type === 'Select'
+          ? [`select:${one.props.key ?? one.key}`]
+          : one.type === 'Link'
+            ? ['link']
+            : one.type === 'Text' && one.text !== undefined && one.text !== ''
+              ? [`text:${one.text}`]
+              : [],
+  )
+
+const rowEngine = (on: On, scene: keyof typeof SCENES = 'none') => {
+  const made = engine(on, scene)
+
+  made.world.band = 'row'
+  made.world.newWords = true
+  made.world.routingExtra = { activity: ACTIVITY, figure: GOOD_FIGURE, about: ABOUT_ROW, about_note: 'Nothing leaves your machine.', currency: CURRENCY_ROW }
+
+  return made
+}
+
+test('row form: the left group and the right group, in order, on VS Code; none of the older row\'s parts', async ($, on) => {
+  rowEngine(on)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await walk(ui)).toEqual([
+    'svg:Lymbix',
+    'text:Lymbix',
+    'text:·',
+    'svg:Mode',
+    'button:mode',
+    'text:·',
+    'text:2 agents working',
+    'text:34% saved',
+    'text:▲',
+    'svg:est. ₹17,091.50',
+    'text:|',
+    'button:help',
+    'svg:Live',
+    'button:live',
+    'button:close',
+  ])
+  expect((await ui.find({ type: 'Button', key: 'mode' }))?.text).toBe('On ▾')
+
+  // the left group is one row: the dots, the switch and the activity are its direct children, not boxes of their own
+  const left = (await ui.findAll({ type: 'Box' })).filter(one => one.props.flexWrap === 'nowrap' && one.props.alignItems === 'center' && one.props.columnGap === 1)[0]
+
+  expect(left).toBeDefined()
+  expect(await ui.find({ type: 'Select' })).toBeUndefined()
+  expect(await ui.find({ type: 'Link' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('row form: every surface draws the same buttons; pictures only where the surface has them; the detail is text off VS Code', async ($, on) => {
+  rowEngine(on)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const list = await walk(ui)
+
+    expect(list.filter(one => one.startsWith('button:')), surface).toEqual(['button:mode', 'button:help', 'button:live', 'button:close'])
+    expect(list.filter(one => one.startsWith('svg:')).length, surface).toBe(surface === 'terminal' ? 0 : surface === 'vscode' ? 4 : 3)
+    expect(list.includes('text:est. ₹17,091.50'), surface).toBe(surface !== 'vscode')
+    expect((await ui.find({ type: 'Text', text: 'est. ₹17,091.50' }))?.props.dimColor, surface).toBe(surface === 'vscode' ? undefined : true)
+    expect(list.slice(list.indexOf('text:34% saved'), list.indexOf('text:34% saved') + 2), surface).toEqual(['text:34% saved', 'text:▲'])
+    expect(list.indexOf('text:|'), surface).toBeGreaterThan(list.indexOf('text:▲'))
+
+    const figure = await ui.find({ type: 'Text', text: '34% saved' })
+
+    expect([figure?.props.color, figure?.props.bold], surface).toEqual(['success', true])
+    expect((await ui.find({ type: 'Text', text: '2 agents working' }))?.props.color, surface).toBe('success')
+    expect((await ui.find({ type: 'Button', key: 'close' }))?.props.role, surface).toBe('dismiss')
+    await ui.unmount()
+  }
+})
+
+test('row form: the choices open in place, a pick switches and closes them, the current one just closes them', async ($, on) => {
+  const { calls, clock } = rowEngine(on)
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    const before = calls.filter(c => c[0] === 'routing').length
+
+    await ui.press({ key: 'mode' })
+
+    const one = await ui.find({ type: 'Button', key: 'mode-on' })
+    const two = await ui.find({ type: 'Button', key: 'mode-off' })
+
+    expect([one?.text, one?.props.variant, one?.props.plain, one?.props.dimColor], surface).toEqual(['On (agents only)', 'primary', undefined, undefined])
+    expect([two?.text, two?.props.variant, two?.props.plain, two?.props.dimColor], surface).toEqual(['Off', undefined, true, true])
+    expect(await ui.find({ type: 'Button', key: 'mode' }), surface).toBeUndefined()
+
+    const list = await walk(ui)
+
+    expect(list.indexOf('button:mode-on'), surface).toBeGreaterThan(list.indexOf('text:·'))
+    expect(list.indexOf('button:mode-off'), surface).toBeLessThan(list.indexOf('text:2 agents working'))
+
+    await ui.press({ key: 'mode-on' }) // the current one: closes, asks nothing
+    await clock.settle()
+    expect((await ui.find({ type: 'Button', key: 'mode' }))?.text, surface).toBe('On ▾')
+    expect(calls.filter(c => c[0] === 'routing').length, surface).toBe(before)
+
+    await ui.press({ key: 'mode' })
+    await ui.press({ key: 'mode-off' })
+    await clock.settle()
+    expect((await ui.find({ type: 'Button', key: 'mode' }))?.text, surface).toBe('Off ▾')
+    expect(await ui.find({ type: 'Button', key: 'mode-off' }), surface).toBeUndefined()
+    expect(calls.filter(c => c[0] === 'routing').pop()?.slice(0, 3), surface).toEqual(['routing', 'off', '--json'])
+
+    if (surface !== 'terminal') {
+      expect((await walk(ui)).includes('svg:Mode'), surface).toBe(true)
+    }
+
+    await ui.press({ key: 'mode' })
+    await ui.press({ key: 'mode-on' })
+    await clock.settle()
+    expect((await ui.find({ type: 'Button', key: 'mode' }))?.text, surface).toBe('On ▾')
+    await ui.unmount()
+  }
+})
+
+test('row form: the figure is the board\'s ticker, else the row\'s figure, else nothing; 0% saved is plain', async ($, on) => {
+  const { world, clock } = rowEngine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  // the board's own ticker first
+  expect((await ui.find({ type: 'Text', text: 'est. +$0.31' }))?.props.color).toBe('success')
+  expect(await ui.find({ type: 'Text', text: '34% saved' })).toBeUndefined()
+
+  // an old board (the next call fails): the row's figure
+  world.hasPython = false
+  await $.command.run({ command: 'routing', args: 'live', ...TYPED })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: '34% saved' })).toBeDefined()
+  expect((await ui.findAll({ type: 'Text', text: 'est. +$0.31' })).filter(one => one.props.color === 'success')).toEqual([])
+  world.hasPython = true
+
+  // nothing sent
+  world.scene = 'none'
+  world.routingExtra = { ...world.routingExtra, figure: null }
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /saved|est\./ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '|' })).toBeDefined()
+
+  // 0% saved: plain, not bold, no color
+  world.routingExtra = { ...world.routingExtra, figure: { text: '0% saved', tone: 'plain', arrow: '', arrow_tone: 'plain', estimate: false } }
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+
+  const nothing = await ui.find({ type: 'Text', text: '0% saved' })
+
+  expect([nothing?.props.color, nothing?.props.bold]).toEqual([undefined, false])
+  await ui.unmount()
+})
+
+test('row form: help and live are plain while closed (live a normal button) and primary while open', async ($, on) => {
+  rowEngine(on)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const look = async (key: string) => {
+      const one = await ui.find({ type: 'Button', key })
+
+      return [one?.text, one?.props.variant, one?.props.plain, one?.props.dimColor]
+    }
+
+    expect(await look('help'), surface).toEqual(['What is this?', undefined, true, true])
+    expect(await look('live'), surface).toEqual(['Live', undefined, undefined, true])
+    expect((await ui.find({ type: 'Button', key: 'mode' }))?.props.dimColor, surface).toBe(true)
+    expect((await ui.find({ type: 'Button', key: 'mode' }))?.props.plain, surface).toBe(true)
+    expect([(await ui.find({ type: 'Button', key: 'close' }))?.props.dimColor, (await ui.find({ type: 'Button', key: 'close' }))?.props.role], surface).toEqual([true, 'dismiss'])
+    await ui.press({ key: 'help' })
+    expect(await look('help'), surface).toEqual(['Hide', 'primary', undefined, undefined])
+    expect(await look('live'), surface).toEqual(['Live', undefined, undefined, true])
+    await ui.press({ key: 'live' })
+    expect(await look('help'), surface).toEqual(['What is this?', undefined, true, true])
+    expect(await look('live'), surface).toEqual(['Hide live', 'primary', undefined, undefined])
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('row form: Close shuts the choices first, then a drawer, then hides the row; Show (and /routing) brings it back', async ($, on) => {
+  const { clock } = rowEngine(on)
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    // choices and a drawer: the choices close, the drawer stays
+    await ui.press({ key: 'help' })
+    await ui.press({ key: 'mode' })
+    await ui.press({ key: 'close' })
+    expect(await ui.find({ type: 'Button', key: 'mode-on' }), surface).toBeUndefined()
+    expect((await ui.find({ type: 'Button', key: 'help' }))?.text, surface).toBe('Hide')
+    await ui.press({ key: 'close' }) // the drawer
+    expect((await ui.find({ type: 'Button', key: 'help' }))?.text, surface).toBe('What is this?')
+    expect(await ui.find({ type: 'Button', key: 'close' }), surface).toBeDefined()
+
+    // the choices alone
+    await ui.press({ key: 'mode' })
+    await ui.press({ key: 'close' })
+    expect((await ui.find({ type: 'Button', key: 'mode' }))?.text, surface).toBe('On ▾')
+
+    // nothing open: the row hides
+    await ui.press({ key: 'close' })
+    await clock.settle()
+    expect(await ui.find({ type: 'Button', key: 'help' }), surface).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: 'Lymbix-AI is hidden' }), surface).toBeDefined()
+    expect((await ui.find({ type: 'Button', key: 'show' }))?.text, surface).toBe('Show')
+    expect((await walk(ui)).filter(one => one.startsWith('svg:')).length, surface).toBe(surface === 'terminal' ? 0 : 1)
+
+    await ui.press({ key: 'show' })
+    await clock.settle()
+    expect(await ui.find({ type: 'Button', key: 'help' }), surface).toBeDefined()
+
+    await ui.press({ key: 'close' })
+    await $.command.run({ command: 'routing', args: '', ...TYPED }) // the command brings it back too
+    await clock.settle()
+    expect(await ui.find({ type: 'Button', key: 'help' }), surface).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('row form, Live: a hairline, the head, three equal tiles (a picture on VS Code), the bars, the rows, the totals, the note', async ($, on) => {
+  const { world } = rowEngine(on, 'three')
+
+  world.tweak = board => ({ ...withDash(DASH)(board), totals: TOTALS, more: '+2 earlier (in the total)' })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const hairlines = (await ui.findAll({ type: 'Box' })).filter(one => one.props.height === 0.06)
+
+    expect(hairlines.map(one => [one.props.width, one.props.backgroundColor]), surface).toEqual([['100%', 'promptBorder']])
+
+    const cards = (await ui.findAll({ type: 'Box' })).filter(one => one.props.borderColor === '#80808040')
+
+    expect(cards.length, surface).toBe(3)
+    expect(cards.every(one => one.props.flexGrow === 1 && one.props.width === 12 && one.props.minWidth === 10 && one.props.backgroundColor === 'background' && one.props.borderStyle === 'round'), surface).toBe(true)
+
+    // the tiles' row does not wrap; each bar is one row: a title of width 5, the bar (160 by 8), then words or key
+    expect((await ui.findAll({ type: 'Box' })).filter(one => one.props.flexWrap === 'nowrap' && one.props.columnGap === 1 && one.props.justifyContent === undefined && one.props.alignItems === undefined).length, surface).toBeGreaterThanOrEqual(1)
+
+    const barRows = (await ui.findAll({ type: 'Box' })).filter(one => one.props.width === 5)
+
+    expect(barRows.length, surface).toBe(2)
+
+    if (surface !== 'terminal') {
+      const drawn = (await ui.findAll({ type: 'Svg' })).filter(one => one.props.height === 8)
+
+      expect(drawn.map(one => [one.props.width, one.props.height]), surface).toEqual([[160, 8], [160, 8]])
+    }
+
+    const list = await walk(ui)
+    const at = (word: string) => list.findIndex(one => one.includes(word))
+    const tile = DASH.tiles[0]
+
+    if (surface === 'vscode') {
+      const pic = (await ui.findAll({ type: 'Svg' })).find(one => one.props.alt === (tile?.arrow ? `${tile.value} ${tile.arrow}` : tile?.value))
+
+      expect([pic?.props.height, String(pic?.props.source).includes('font-size="15"')], surface).toEqual([20, true])
+      expect(String(pic?.props.source).includes('light-dark(#0E8A6B, #19C37D)'), surface).toBe(true)
+    } else {
+      expect((await ui.find({ type: 'Text', text: tile?.value }))?.props.bold, surface).toBe(true)
+    }
+
+    // head, tiles, bars, gap, rows, earlier, totals, note
+    const order = [HEAD, 'est. $0.30 of $0.61', 'Write the tests', 'Today est.', 'est. = the same tokens'].map(at)
+
+    // no "+N earlier" line in this form; the totals (left) and the note (right) are one footer line
+    expect(at('+2 earlier'), surface).toBe(-1)
+
+    const footer = (await ui.findAll({ type: 'Box' })).filter(one => one.props.justifyContent === 'space-between' && one.props.flexWrap === 'wrap' && one.props.columnGap === 2)
+    const last = footer[footer.length - 1]
+
+    expect(last, surface).toBeDefined()
+    expect(order[3], surface).toBe(order[4]! - 1)
+    expect((await ui.find({ type: 'Text', text: TOTALS }))?.props.dimColor, surface).toBe(true)
+    expect((await ui.find({ type: 'Text', text: NOTE }))?.props.dimColor, surface).toBe(true)
+    expect(cards.every(one => one.props.paddingTop === 0.1 && one.props.paddingBottom === 0.1), surface).toBe(true)
+
+    expect(order.every(one => one > -1), surface).toBe(true)
+    expect([...order].sort((a, b) => a - b), surface).toEqual(order)
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('row form, What is this?: a hairline, a grid of four sections in two columns, the note, the currency and the link', async ($, on) => {
+  rowEngine(on)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'help' })
+
+    const boxes = await ui.findAll({ type: 'Box' })
+    const cells = boxes.filter(one => one.props.width === '48%')
+
+    const grid = boxes.filter(one => one.props.rowGap === 0.3)
+
+    expect(cells.length, surface).toBe(4)
+    expect(cells.every(one => one.props.minWidth === 26 && one.props.flexDirection === 'column'), surface).toBe(true)
+    expect(grid.map(one => [one.props.columnGap, one.props.flexWrap]), surface).toEqual([[2, 'wrap']])
+    expect(boxes.filter(one => one.props.columnGap === 1 && one.props.flexWrap === 'nowrap' && one.props.alignItems === 'center').length >= 4, surface).toBe(true)
+    expect(boxes.filter(one => one.props.height === 0.06).length, surface).toBe(1)
+    expect(boxes.filter(one => one.props.justifyContent === 'space-between').length, surface).toBe(2) // the row and the settings row
+    expect((await ui.find({ type: 'Text', text: 'What you get.' }))?.props.bold, surface).toBe(true)
+    expect((await ui.find({ type: 'Text', text: 'Agents run on a model that fits the task.' }))?.props.dimColor, surface).toBe(true)
+    expect((await ui.find({ type: 'Text', text: 'Nothing leaves your machine.' }))?.props.dimColor, surface).toBe(true)
+
+    const list = await walk(ui)
+
+    expect(list[list.length - 1], surface).toBe('link')
+    expect(list.indexOf('text:Nothing leaves your machine.'), surface).toBeGreaterThan(list.indexOf('text:Yours.'))
+
+    if (surface === 'mobile') {
+      expect(await ui.find({ type: 'Select', key: 'currency' }), surface).toBeUndefined()
+    } else {
+      expect((await ui.find({ type: 'Select', key: 'currency' }))?.props.value, surface).toBe('auto')
+      expect(list.indexOf('select:currency'), surface).toBeLessThan(list.indexOf('link'))
+    }
+
+    if (surface === 'terminal') {
+      expect(list.filter(one => one.startsWith('svg:')), surface).toEqual([])
+    } else {
+      expect(list.filter(one => one.startsWith('svg:')).slice(-4), surface).toEqual(['svg:What you get.', 'svg:Safe.', 'svg:Honest.', 'svg:Yours.'])
+    }
+
+    await ui.press({ key: 'help' })
+    await ui.unmount()
+  }
+})
+
+test('row form: a router that sends none of the new fields still draws the row, its explainer and its board', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.band = 'row'
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    expect((await ui.find({ type: 'Button', key: 'mode' }))?.text, surface).toBe('On ▾')
+    expect(await ui.find({ type: 'Text', text: 'Lymbix' }), surface).toBeDefined()
+    await ui.press({ key: 'help' })
+    expect((await ui.find({ type: 'Text', text: EXPLAIN[0] }))?.props.dimColor, surface).toBe(true)
+    expect((await ui.find({ type: 'Link' }))?.props.href, surface).toBe(HOME)
+    await ui.press({ key: 'live' })
+    expect(await ui.find({ type: 'Text', text: HEAD }), surface).toBeDefined()
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('row form: where the switch cannot act the router\'s words stand and there is no control', async ($, on) => {
+  const { world } = rowEngine(on)
+
+  world.routingExtra = { ...world.routingExtra, can_switch: false, why: 'Run `share` to update it.' }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await ui.find({ type: 'Button', key: 'mode' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Lymbix: On. Run `share` to update it.' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('row form: malformed new fields are dropped one by one', async ($, on) => {
+  const { world } = rowEngine(on)
+
+  world.routingExtra = { ...world.routingExtra, activity: { text: 5 }, figure: 'x', about_note: 4 }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  expect(await ui.find({ type: 'Text', text: '2 agents working' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /saved/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'help' })).toBeDefined()
+  await ui.press({ key: 'help' })
+  expect(await ui.find({ type: 'Text', text: 'What you get.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '4' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('art: the pulse icon, a words picture and a headline picture', () => {
+  expect(icon('pulse').startsWith('<svg')).toBe(true)
+  expect(icon('pulse')).toContain('#0E9A75')
+
+  const one = words('est. ₹17,091.50')
+
+  expect(wordsWidth('est. ₹17,091.50')).toBe(Math.round(15 * 7.25 + 2))
+  expect(one).toContain('font-family="ui-monospace, SFMono-Regular, Menlo, monospace"')
+  expect(one).toContain('font-size="12"')
+  expect(one).toContain('fill="currentColor" fill-opacity="0.75"')
+  expect(one).toContain('stroke-dasharray')
+  expect(one).toContain('height="16"')
+  expect(words('a < b & c')).toContain('a &lt; b &amp; c')
+  expect(headline('34% saved ▲', 'good')).toContain('light-dark(#0E8A6B, #19C37D)')
+  expect(headline('0% saved', 'plain')).toContain('fill="currentColor"')
+  expect(headline('0% saved', 'plain')).toContain('height="24"')
+  expect(headline('0% saved', 'plain')).not.toContain('font-family')
+  expect(headline('', 'plain')).toContain('width="8"')
 })
