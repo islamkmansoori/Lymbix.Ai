@@ -4,13 +4,32 @@
 // the board is open, at the interval the router names.
 import type { EngineInterface, RenderInput, Timer } from 'claude-code'
 
-import type { BoardState, Column, Line, Tone } from '../types'
+import type { Bar, BoardState, Column, Line, Tile, Tone } from '../types'
 import { askLive } from './ask'
+import { bar as barSvg, icon, svgOf } from './art'
 import { hide, isHidden, isOpen, isConfirming, show, startDelay } from './state'
 
 const PART = 'live'
+
+// ---- Presentation only: colours and sizes. The router decides what a shade, a tone or a cell means; this block
+// ---- only says what it looks like. Hex is always six digits (the terminal surface takes no alpha).
 // The three tones the router uses, as theme colors. A tone it never named is drawn as the plain one.
 const COLORS = { good: 'success', bad: 'error', plain: 'inactive' } as const
+// The shades of a bar's pieces, as the router numbers them: 0 what was spent, 1 to 4 the four model colours, 5 a
+// saving, 6 a cost above the baseline. A shade the router numbers in a way this list does not know is shade 0.
+const SHADES = ['#8a8a8a', '#4ec9b0', '#4d9de0', '#d97757', '#b392f0', '#89d185', '#f14c4c'] as const
+// A filled, rounded, line-less shape like Claude's own "agents" bubble (a neutral grey at 18%, no visible border
+// line, and the exact green of Claude's own dot). The row's small buttons and the board's tiles share them.
+export const BUBBLE = '#8080802e'
+export const NO_LINE = '#00000000'
+export const GOOD = '#89d185'
+// The cell the title of a bar takes beside it, the narrowest row that still lays a bar beside its title, and the
+// gaps between the parts.
+const TITLE_CELLS = 9
+const SIDE_MIN_COLUMNS = 60
+const TILE_GAP = 1.5
+const KEY_GAP = 2
+// ----
 
 let timer: Timer | null = null // the next asking, while the board is open
 let isAsking = false // a call is under way
@@ -21,6 +40,8 @@ let isAskedAgain = false // something happened during it: one more call follows
 let isShown: boolean | null = null
 
 export const colorOf = (tone: Tone | undefined) => (tone === undefined ? COLORS.plain : (COLORS[tone] ?? COLORS.plain))
+
+export const shadeColor = (shade: number) => SHADES[shade] ?? SHADES[0]
 
 const stopTimer = () => {
   timer?.cancel()
@@ -107,7 +128,9 @@ export async function toggleBoard($: EngineInterface) {
 // Draws the board from the router's last answer: grey, with the router's sentence under it, when the call
 // after that answer failed.
 export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'>, now: BoardState, stale: string) {
-  const { Box, Text } = $.ui.resolve(e)
+  const table = $.ui.resolve(e)
+  const { Box, Text } = table
+  const Svg = svgOf(table, e.surface)
   const board = now.answer?.board
   const isGrey = now.isStale
   const said = isGrey && stale !== '' ? <Text dimColor>{stale}</Text> : null
@@ -121,10 +144,34 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
   // A long title or model name is cut at its column's end, so every row keeps to one line.
   const cell = (line: Line, column: Column) => {
     if (column.key === 'title') {
+      const picture = Svg === undefined || line.state === undefined ? '' : icon(line.state)
+
+      // Where the router names a state and the surface can draw a picture, the picture takes the text mark's place.
+      if (Svg !== undefined && picture !== '') {
+        return (
+          <Box columnGap={1}>
+            <Svg source={picture} alt={line.state ?? ''} width={14} height={14} />
+            <Text wrap="truncate-end" dimColor={isGrey}>
+              {line.title}
+            </Text>
+          </Box>
+        )
+      }
+
       return (
         <Text wrap="truncate-end" dimColor={isGrey}>
           {line.mark ? `${line.mark} ${line.title}` : line.title}
         </Text>
+      )
+    }
+
+    if (column.key === 'status') {
+      const tone = line.status_tone
+
+      return isGrey || tone === undefined || tone === 'plain' ? (
+        <Text dimColor>{line.status ?? ''}</Text>
+      ) : (
+        <Text color={colorOf(tone)}>{line.status ?? ''}</Text>
       )
     }
 
@@ -144,7 +191,7 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
     return <Text color={isGrey ? COLORS.plain : colorOf(line.tone)}>{column.key === 'saved' ? line.saved : ''}</Text>
   }
   // A line with no words in it (the total, before any agent) takes no row.
-  const hasWords = (line: Line) => Boolean(line.title || line.model || line.tokens || line.saved)
+  const hasWords = (line: Line) => Boolean(line.title || line.model || line.tokens || line.saved || line.status)
   const draw = (line: Line) => (
     <Box columnGap={1}>
       <Box columnGap={2}>
@@ -158,6 +205,80 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
     </Box>
   )
 
+  const { dash } = board
+  // A tile: a filled rounded block, the figure (with its arrow) over what it is.
+  const tile = (one: Tile) => (
+    <Box
+      flexDirection="column"
+      paddingLeft={1}
+      paddingRight={1}
+      borderStyle="round"
+      borderColor={NO_LINE}
+      backgroundColor={BUBBLE}
+    >
+      <Box columnGap={1}>
+        <Text bold dimColor={isGrey} color={isGrey ? COLORS.plain : colorOf(one.tone)}>
+          {one.value}
+        </Text>
+        {one.arrow ? (
+          <Text dimColor={isGrey} color={isGrey ? COLORS.plain : colorOf(one.arrow_tone)}>
+            {one.arrow}
+          </Text>
+        ) : null}
+      </Box>
+      <Text dimColor>{one.label}</Text>
+    </Box>
+  )
+  // The pieces of a bar side by side, one colored run of blanks each, with the router's cell counts.
+  const pieces = (bar: Bar) => {
+    // Where the surface has a picture element: one rounded bar as a picture, with the same cells and shades.
+    const picture = Svg === undefined ? '' : barSvg(bar.pieces, shade => shadeColor(isGrey ? 0 : shade))
+
+    if (Svg !== undefined && picture !== '') {
+      return <Svg source={picture} alt={[bar.title, bar.text || bar.key.map(one => one.text).join(', ')].filter(Boolean).join(': ')} width={220} height={10} />
+    }
+
+    return (
+    <Box>
+      {bar.pieces.map(piece => (
+        <Text backgroundColor={shadeColor(isGrey ? 0 : piece.shade)}>{' '.repeat(piece.cells)}</Text>
+      ))}
+    </Box>
+    )
+  }
+  // A bar's title, the bar and its words: on one line, or (a narrow row) the bar under its title.
+  const isWide = e.props.bodyColumns >= SIDE_MIN_COLUMNS
+  const bar = (one: Bar) => (
+    <Box flexDirection="column">
+      <Box columnGap={1} flexDirection={isWide ? 'row' : 'column'}>
+        <Box width={isWide ? TITLE_CELLS : undefined}>
+          <Text dimColor wrap="truncate-end">
+            {one.title}
+          </Text>
+        </Box>
+        {isWide ? (
+          pieces(one)
+        ) : (
+          <Box columnGap={1}>
+            {pieces(one)}
+            {one.text ? <Text dimColor>{one.text}</Text> : null}
+          </Box>
+        )}
+        {isWide && one.text ? <Text dimColor>{one.text}</Text> : null}
+      </Box>
+      {one.key.length > 0 ? (
+        <Box columnGap={KEY_GAP} flexWrap="wrap" paddingLeft={isWide ? TITLE_CELLS + 1 : 0}>
+          {one.key.map(item => (
+            <Box columnGap={1}>
+              <Text color={shadeColor(isGrey ? 0 : item.shade)}>■</Text>
+              <Text dimColor>{item.text}</Text>
+            </Box>
+          ))}
+        </Box>
+      ) : null}
+    </Box>
+  )
+
   return (
     <Box flexDirection="column">
       {board.head || board.spark ? (
@@ -166,10 +287,19 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
           {board.spark ? <Text dimColor>{board.spark}</Text> : null}
         </Box>
       ) : null}
+      {dash === undefined ? null : (
+        <Box columnGap={TILE_GAP} flexWrap="wrap">
+          {dash.tiles.map(tile)}
+        </Box>
+      )}
+      {dash?.cost == null ? null : bar(dash.cost)}
+      {dash?.mix == null ? null : bar(dash.mix)}
+      {dash?.gap ? <Text dimColor>{dash.gap}</Text> : null}
       {board.empty ? <Text dimColor>{board.empty}</Text> : null}
       {board.rows.filter(hasWords).map(draw)}
       {board.more ? <Text dimColor>{board.more}</Text> : null}
-      {board.total && hasWords(board.total) ? draw(board.total) : null}
+      {dash === undefined && board.total && hasWords(board.total) ? draw(board.total) : null}
+      {typeof board.totals === 'string' && board.totals !== '' ? <Text dimColor>{board.totals}</Text> : null}
       {board.note ? <Text dimColor>{board.note}</Text> : null}
       {said}
     </Box>

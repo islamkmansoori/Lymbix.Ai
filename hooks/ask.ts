@@ -1,9 +1,10 @@
 // Asks `scripts/router.py` and keeps what it answered. Two of its commands are run from here and no other:
-// `routing` (is routing on in this folder, the row's words, the switch) and `live` (the board).
+// `routing` (is routing on in this folder, the row's words, the switch) and `live` (the board), and `currency`
+// (the currency of the figures) when a person picks one.
 // Nothing in this file decides or words anything, except the one sentence shown when no Python answers.
 import type { EngineInterface } from 'claude-code'
 
-import type { Chips, Live, Pulse, Routing } from '../types'
+import type { Board, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
 import { getRow, keepLive, keepRouting, keepTrouble } from './state'
 
 const PYTHONS: readonly (readonly string[])[] = [['python3'], ['python'], ['py', '-3']]
@@ -61,15 +62,132 @@ const isChips = (value: unknown): value is Chips =>
   typeof value.ms === 'number' &&
   typeof value.for_ms === 'number'
 
-// The routing answer as it is kept: `chips` that is not well formed is left out, and the rest stays.
-const tidy = (answer: Routing): Routing => {
-  if (answer.chips === undefined || isChips(answer.chips)) {
-    return answer
+// Whether `currency` of the routing answer is well formed: the words and numbers it is drawn from, and choices that
+// each have a value and a label.
+const isCurrency = (value: unknown): value is Currency =>
+  isRecord(value) &&
+  typeof value.value === 'string' &&
+  typeof value.shown === 'string' &&
+  typeof value.symbol === 'string' &&
+  typeof value.rate === 'number' &&
+  typeof value.as_of === 'string' &&
+  typeof value.detected === 'string' &&
+  typeof value.stale === 'boolean' &&
+  typeof value.note === 'string' &&
+  Array.isArray(value.choices) &&
+  value.choices.every(one => isRecord(one) && typeof one.value === 'string' && typeof one.label === 'string')
+
+const isCells = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0
+
+// The widest a bar may be, in cells: the pieces of a bar that add up to more are not drawn.
+const MOST_CELLS = 200
+
+// Whether one bar of `dash` is well formed: a title, pieces of whole cells that add up to no more than the most,
+// words (or none), and a key of shade and words.
+const isBar = (value: unknown) =>
+  isRecord(value) &&
+  typeof value.title === 'string' &&
+  (value.text === undefined || typeof value.text === 'string') &&
+  Array.isArray(value.pieces) &&
+  value.pieces.every(one => isRecord(one) && isCells(one.cells) && typeof one.shade === 'number') &&
+  value.pieces.reduce((sum: number, one: { cells: number }) => sum + one.cells, 0) <= MOST_CELLS &&
+  Array.isArray(value.key) &&
+  value.key.every(one => isRecord(one) && typeof one.shade === 'number' && typeof one.text === 'string')
+
+// Whether `dash` of the board is well formed: tiles with a figure and a label, two bars that may be null, a line.
+const isDash = (value: unknown): value is Dash =>
+  isRecord(value) &&
+  Array.isArray(value.tiles) &&
+  value.tiles.every(one => isRecord(one) && typeof one.value === 'string' && typeof one.label === 'string') &&
+  (value.cost === null || isBar(value.cost)) &&
+  (value.mix === null || isBar(value.mix)) &&
+  (value.gap === undefined || typeof value.gap === 'string')
+
+// `value` without the keys `names` that are not of the kind `isKind` accepts: each wrong field goes alone.
+const withoutBad = <T extends Record<string, unknown>>(value: T, isKind: Record<string, (one: unknown) => boolean>): T => {
+  const rest: Record<string, unknown> = { ...value }
+
+  for (const [key, ok] of Object.entries(isKind)) {
+    if (rest[key] !== undefined && !ok(rest[key])) {
+      delete rest[key]
+    }
   }
 
-  const { chips: _left, ...rest } = answer
+  return rest as T
+}
+
+const isText = (one: unknown) => typeof one === 'string'
+const isToneName = (one: unknown) => one === 'good' || one === 'bad' || one === 'plain'
+
+// One line of the board as it is kept: a `state`, `status` or `status_tone` of the wrong kind is left out alone.
+const tidyLine = (line: unknown) =>
+  isRecord(line) ? withoutBad(line, { state: isText, status: isText, status_tone: isToneName }) : line
+
+// The board as it is kept: a `dash` that is not well formed is left out, a `totals` that is not text is left out,
+// the new fields of a line that are not well formed are left out one by one, and the rest stays.
+const tidyBoard = (board: Board): Board => {
+  let kept = board
+
+  if (kept.dash !== undefined && !isDash(kept.dash)) {
+    const { dash: _left, ...rest } = kept
+
+    kept = rest
+  }
+
+  if (kept.totals !== undefined && typeof kept.totals !== 'string') {
+    const { totals: _left, ...rest } = kept
+
+    kept = rest
+  }
+
+  return {
+    ...kept,
+    rows: kept.rows.map(tidyLine) as Board['rows'],
+    ...(isRecord(kept.total) ? { total: tidyLine(kept.total) as Board['total'] } : {}),
+  }
+}
+
+// Whether `about` of the routing answer is well formed: a list of points that each have a label and a text.
+const isAbout = (value: unknown) =>
+  Array.isArray(value) && value.every(one => isRecord(one) && typeof one.label === 'string' && typeof one.text === 'string')
+
+// The figure as it is kept: a `detail` that is not a string is left out, and the rest stays.
+const tidyTicker = (ticker: Live['ticker']): Live['ticker'] => {
+  if (ticker === null || ticker.detail === undefined || typeof ticker.detail === 'string') {
+    return ticker
+  }
+
+  const { detail: _left, ...rest } = ticker
 
   return rest
+}
+
+// The routing answer as it is kept: `chips`, `currency` or `about` that is not well formed is left out, and the rest stays.
+const tidy = (answer: Routing): Routing => {
+  let kept = answer
+
+  if (kept.chips !== undefined && !isChips(kept.chips)) {
+    const { chips: _left, ...rest } = kept
+
+    kept = rest
+  }
+
+  if (kept.currency !== undefined && !isCurrency(kept.currency)) {
+    const { currency: _left, ...rest } = kept
+
+    kept = rest
+  }
+
+  if (kept.about !== undefined && !isAbout(kept.about)) {
+    const { about: _left, ...rest } = kept
+
+    kept = rest
+  } else if (kept.about !== undefined) {
+    // a point's `icon` that is not text is left out alone
+    kept = { ...kept, about: kept.about.map(one => withoutBad(one, { icon: isText })) }
+  }
+
+  return kept
 }
 
 // The label the router sent with its reason, when it sent one.
@@ -168,6 +286,22 @@ export async function askRouting($: EngineInterface, change?: string) {
   return { answer: null, trouble: (await getRow($)).trouble }
 }
 
+// Asks the router to show the figures in another currency (`auto` or an ISO code). Gives back what it said and why
+// it could not, as its own words; with no answer, this module's one sentence as the problem.
+export async function askCurrency($: EngineInterface, value: string) {
+  const answer = parse(await run($, ['currency', value, '--json']))
+
+  if (isRecord(answer) && typeof answer.ok === 'boolean') {
+    return {
+      ok: answer.ok,
+      said: typeof answer.said === 'string' ? answer.said : '',
+      problem: typeof answer.problem === 'string' ? answer.problem : '',
+    }
+  }
+
+  return { ok: false, said: '', problem: NO_PYTHON }
+}
+
 // Asks for the board of this chat and keeps it, with the row's answer that comes in it.
 // Gives back the router's interval for the next asking, in milliseconds; 0 when it named none.
 export async function askLive($: EngineInterface) {
@@ -177,8 +311,8 @@ export async function askLive($: EngineInterface) {
   if (isRecord(answer) && isRouting(answer.routing) && isBoard(answer.board)) {
     await keepRouting($, tidy(answer.routing))
     await keepLive($, {
-      ticker: isRecord(answer.ticker) ? (answer.ticker as Live['ticker']) : null,
-      board: answer.board,
+      ticker: isRecord(answer.ticker) ? tidyTicker(answer.ticker as Live['ticker']) : null,
+      board: tidyBoard(answer.board),
       refresh_ms: typeof answer.refresh_ms === 'number' ? answer.refresh_ms : 0,
       ...(typeof answer.line === 'string' ? { line: answer.line } : {}),
       ...(isPulse(answer.pulse) ? { pulse: answer.pulse } : {}),

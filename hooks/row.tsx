@@ -1,20 +1,21 @@
-// The row above the prompt box: the picker, the figure, the two buttons and the project's address, and under
-// it either the explainer or the live board. Every word, choice and tone drawn here is the router's
+// The row above the prompt box: the picker, the figure and the two buttons, and under
+// it either the explainer (which ends with the project's address) or the live board. Every word, choice and tone drawn here is the router's
 // (`router.py routing` and `router.py live`), read back from `$.state`. Drawing never runs Python.
 import type { EngineInterface, RenderInput } from 'claude-code'
 
-import type { Tone } from '../types'
-import { askRouting } from './ask'
-import { colorOf, drawBoard, leaveBoard, openBoard, refresh, toggleBoard } from './board'
+import type { Live, Tone } from '../types'
+import { MARK, icon, svgOf } from './art'
+import { askCurrency, askRouting } from './ask'
+import { BUBBLE, GOOD, NO_LINE, colorOf, drawBoard, leaveBoard, openBoard, refresh, toggleBoard } from './board'
 import { hide, isOpen, openRow, see, show, shut } from './state'
+
+type Parts = ReturnType<EngineInterface['ui']['resolve']>
 
 const PART = 'help'
 // The small row on the VS Code surface is drawn as Claude Code's own "agents" bubble: a grey filled rounded shape
 // (BUBBLE, a neutral grey at 18%), no visible border line (NO_LINE), and a dot in GOOD where the router says `good`
-// (the exact green of Claude's own dot); any other tone is the theme's `inactive`, dimmed. These are this surface's.
-const BUBBLE = '#8080802e'
-const NO_LINE = '#00000000'
-const GOOD = '#89d185'
+// (the exact green of Claude's own dot); any other tone is the theme's `inactive`, dimmed. The three are defined in
+// `board.tsx`, which draws its tiles with the same ones.
 // A fixed address per bubble. It is never opened: a press is answered by the plugin, and the extension shows it as a tooltip.
 const HREFS = { open: 'http://lymbix/row', agents: 'http://lymbix/live-board' } as const
 
@@ -58,10 +59,37 @@ export async function pick($: EngineInterface, value: string) {
   void refresh($)
 }
 
+// Asks the router to show the figures in the currency the person picked, says what it answered, and draws the
+// figure and the board again.
+export async function pickCurrency($: EngineInterface, value: string) {
+  const asked = await askCurrency($, value)
+  const text = asked.problem || asked.said
+
+  if (text) {
+    $.ui.toast(text)
+  }
+
+  void refresh($)
+}
+
 // A press on the first button opens the row, as `/routing` does, and asks the router again.
 async function openFromButton($: EngineInterface) {
   await openRow($)
   void refresh($)
+}
+
+// The figure: its words in their tone (bold where the tone is `good`), its arrow, and, where the router sends one,
+// its detail as plain dim text. Without a detail it is the words and the arrow alone.
+function figure(Box: Parts['Box'], Text: Parts['Text'], ticker: NonNullable<Live['ticker']>) {
+  return (
+    <Box columnGap={1}>
+      <Text bold={ticker.tone === 'good'} color={colorOf(ticker.tone)}>
+        {ticker.text}
+      </Text>
+      {ticker.arrow ? <Text color={colorOf(ticker.arrow_tone)}>{ticker.arrow}</Text> : null}
+      {typeof ticker.detail === 'string' && ticker.detail !== '' ? <Text dimColor>{ticker.detail}</Text> : null}
+    </Box>
+  )
 }
 
 // The small form of the row (`band` is `compact`, nothing open): a button for the switch, a button for the agents
@@ -69,7 +97,9 @@ async function openFromButton($: EngineInterface) {
 // VS Code extension draws its `label` and not its children, so the label is the mark and the words together, and
 // the children carry the same for the terminal, with the mark in the chip's tone.
 function drawSmall($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen: Awaited<ReturnType<typeof see>>) {
-  const { Box, Button, Markdown, Text } = $.ui.resolve(e)
+  const table = $.ui.resolve(e)
+  const { Box, Button, Markdown, Text } = table
+  const Svg = svgOf(table, e.surface)
   const now = seen.row.answer
   // When the call after the board's last answer failed, that answer stays: the two parts keep their place and
   // their words, the marks stand still, and the agents mark is drawn quiet, since nothing confirms it now.
@@ -108,6 +138,7 @@ function drawSmall($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen: Awai
 
   return (
     <Box columnGap={e.surface === 'vscode' ? 1.5 : 2} rowGap={e.surface === 'vscode' ? 0.5 : 0} alignItems="center" flexWrap="wrap">
+      {Svg === undefined || now === null ? null : <Svg source={MARK} alt={now.name} width={16} height={16} />}
       {chips === undefined
         ? make('open', '', now?.name ?? '', 'plain', () => openFromButton($))
         : make('open', marks[0] ?? '', chips.main.text, chips.main.tone, () => openFromButton($))}
@@ -115,10 +146,7 @@ function drawSmall($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen: Awai
         ? null
         : make('agents', marks[1] ?? '', chips.agents.text, isOld ? 'plain' : chips.agents.tone, () => openBoard($))}
       {ticker !== null && ticker.estimate === true ? (
-        <Box columnGap={1}>
-          <Text color={colorOf(ticker.tone)}>{ticker.text}</Text>
-          {ticker.arrow ? <Text color={colorOf(ticker.arrow_tone)}>{ticker.arrow}</Text> : null}
-        </Box>
+        figure(Box, Text, ticker)
       ) : null}
     </Box>
   )
@@ -127,7 +155,9 @@ function drawSmall($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen: Awai
 // Draws the row, or gives back `null` where there is nothing to draw: before the router's first answer, where
 // the rules hide the row, and never over a survey (the caller sees to that).
 export async function drawRow($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
-  const { Box, Button, Link, Select, Text } = $.ui.resolve(e)
+  const table = $.ui.resolve(e)
+  const { Box, Button, Link, Select, Text } = table
+  const Svg = svgOf(table, e.surface)
   const seen = await see($)
   const now = seen.row.answer
 
@@ -153,6 +183,61 @@ export async function drawRow($: EngineInterface, e: RenderInput<'AbovePrompt'>)
       await pick($, value)
     }
   }
+  const money = now.currency
+  // A currency is set once, so its picker is one level down: on the explainer's last line, and nowhere else. Not on
+  // a phone, which may draw nothing for a picker. Every word is the router's.
+  const currency =
+    money === undefined || e.surface === 'mobile' ? null : (
+      <Box columnGap={1} alignItems="center">
+        <Select
+          key="currency"
+          label="Currency:"
+          value={money.value}
+          options={money.choices.map(one => ({ value: one.value, label: one.label }))}
+          onSelect={async (value: string) => {
+            if (value !== money.value && money.choices.some(one => one.value === value)) {
+              await pickCurrency($, value)
+            }
+          }}
+        />
+        {money.note === '' ? null : <Text dimColor>{money.note}</Text>}
+      </Box>
+    )
+  // The explainer: the router's labelled points where it sends them (the label bold, the words after it in the normal
+  // color; a point with no label is plain dim text), else its plain lines, dim. The last line is the currency list
+  // and its note (where there is one to draw), then the project's link.
+  const points = now.about !== undefined && now.about.length > 0 ? now.about : null
+  const explainer = !isHelpOpen ? null : (
+    <Box flexDirection="column">
+      {points === null
+        ? now.explain.map(line => <Text dimColor>{line}</Text>)
+        : points.map(one => {
+            const words =
+              one.label === '' ? (
+                <Text dimColor>{one.text}</Text>
+              ) : (
+                <Text>
+                  <Text bold>{one.label}</Text> {one.text}
+                </Text>
+              )
+            const picture = one.icon === undefined ? '' : icon(one.icon)
+
+            // A picture before the point, where the surface has one; the words still wrap beside it.
+            return Svg === undefined || picture === '' ? (
+              words
+            ) : (
+              <Box columnGap={1}>
+                <Svg source={picture} alt={one.label || one.icon || ''} width={14} height={14} />
+                <Box flexShrink={1}>{words}</Box>
+              </Box>
+            )
+          })}
+      <Box columnGap={2} alignItems="center" flexWrap="wrap">
+        {currency}
+        <Link href={now.home} label={now.words.link} />
+      </Box>
+    </Box>
+  )
   let switcher = null
 
   if (!now.can_switch) {
@@ -189,27 +274,22 @@ export async function drawRow($: EngineInterface, e: RenderInput<'AbovePrompt'>)
   return (
     <Box flexDirection="column">
       <Box columnGap={2} alignItems="center" flexWrap="wrap">
+        {Svg === undefined ? null : <Svg source={MARK} alt={now.name} width={16} height={16} />}
         {switcher}
-        {ticker === null ? null : (
-          <Box columnGap={1}>
-            <Text color={colorOf(ticker.tone)}>{ticker.text}</Text>
-            {ticker.arrow ? <Text color={colorOf(ticker.arrow_tone)}>{ticker.arrow}</Text> : null}
-          </Box>
-        )}
+        {ticker === null ? null : figure(Box, Text, ticker)}
         <Button key="help" plain dimColor onPress={() => toggleHelp($)}>
           {isHelpOpen ? now.words.help_open : now.words.help}
         </Button>
         <Button key="live" plain dimColor onPress={() => toggleBoard($)}>
           {isLiveOpen ? now.words.live_open : now.words.live}
         </Button>
-        <Link href={now.home} label={now.words.link} />
         {now.band === 'line' || now.band === 'compact' ? (
           <Button key="close" plain dimColor onPress={() => closeRow($)}>
             {now.words.close ?? now.words.help_open}
           </Button>
         ) : null}
       </Box>
-      {isHelpOpen ? now.explain.map(line => <Text dimColor>{line}</Text>) : null}
+      {explainer}
       {isLiveOpen ? await drawBoard($, e, seen.board, now.words.stale) : null}
     </Box>
   )

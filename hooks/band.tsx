@@ -11,6 +11,10 @@
 // rule, no price, no model name and no wording of a figure, and they make no decision: every answer comes from
 // `scripts/router.py routing` and `scripts/router.py live`, which they run, so the row, the command line and
 // the hook cannot disagree. They never change a tool call or a request.
+// The figure may carry a second, quieter piece (`detail`), and the explainer may come as labelled points (`about`);
+// both are the router's words, drawn as they came, and an older router that sends neither is drawn as before.
+// The open row also has a picker for the currency of the figures (`currency` of the router's answer, its words and
+// its rate); the router converts every money string, so a pick only asks `router.py currency` and draws again.
 // Claude Code versions that do not load a hooks module ignore these files; the router routes there as before.
 import type { Register } from 'claude-code'
 

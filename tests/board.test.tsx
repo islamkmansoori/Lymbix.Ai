@@ -7,6 +7,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { MARK, bar as barSvg, icon } from '../hooks/art'
+
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 const HOME = 'https://github.com/islamkmansoori/Lymbix.Ai'
 const EXPLAIN = [
@@ -202,6 +204,8 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     pulse: null as { lines: string[]; ms: number; for_ms: number } | null,
     rowChips: null as unknown, // the same, as the row's own answer sends them
     chips: null as unknown, // the small row's buttons and marks, as the board sends them (none: left out)
+    // Changes the board before it is sent, for the dashboard's cases: `(board) => board with a `dash``.
+    tweak: null as ((board: Record<string, unknown>) => Record<string, unknown>) | null,
   }
   // What the status line read after each change; `undefined` stands for no line.
   const statuses: (string | undefined)[] = []
@@ -250,6 +254,7 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     found: true,
     routing: routing(),
     ...SCENES[world.scene],
+    ...(world.tweak === null ? {} : { board: world.tweak({ ...SCENES[world.scene].board }) }),
     ...(world.chips === null ? {} : { chips: world.chips }),
     line: world.isOff ? OFF_LINE : world.pulse === null ? STEADY : world.pulse.lines[0],
     ...(world.isOff ? { pulse: { lines: [], ms: 0, for_ms: 0 } } : world.pulse === null ? {} : { pulse: world.pulse }),
@@ -637,7 +642,7 @@ test('a board the router cannot read leaves the row whole: the picker, both butt
     expect(await ui.find({ type: 'Text', text: /not working/ }), surface).toBeUndefined()
     expect((await ui.find({ type: 'Button', key: 'help' }))?.text, surface).toBe('What is this?')
     expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Live')
-    expect((await ui.find({ type: 'Link' }))?.props.href, surface).toBe(HOME)
+    expect(await ui.find({ type: 'Link' }), surface).toBeUndefined() // the link is on the explainer's last line
 
     if (surface !== 'mobile') {
       expect((await ui.find({ type: 'Select' }))?.props.value, surface).toBe('on')
@@ -1150,5 +1155,544 @@ test('compact on VS Code: the marks step through the frames inside the bubbles',
   expect(await marks()).toBe(MARKS(IDLE_FRAMES)[1])
   await clock.advance(700)
   expect(await marks()).toBe(MARKS(IDLE_FRAMES)[2])
+  await ui.unmount()
+})
+
+// ---- The dashboard: three tiles, two bars and a gap line above the few agents. Every figure, word and cell count is
+// ---- the router's; the tests check that the module draws them as they came.
+const BUBBLE = '#8080802e'
+const NO_LINE = '#00000000'
+const SHADE_HEX = ['#8a8a8a', '#4ec9b0', '#4d9de0', '#d97757', '#b392f0', '#89d185', '#f14c4c']
+const DASH = {
+  tiles: [
+    { value: 'est. +$0.31', label: 'saved', tone: 'good', arrow: '▲', arrow_tone: 'good' },
+    { value: '3 agents', label: '1 working', tone: 'plain' },
+    { value: 'est. -$0.12', label: 'above baseline', tone: 'bad', arrow: '▼', arrow_tone: 'bad' },
+  ],
+  cost: {
+    title: 'Cost',
+    pieces: [
+      { cells: 7, shade: 0 },
+      { cells: 5, shade: 5 },
+      { cells: 2, shade: 6 },
+    ],
+    text: 'est. $0.30 of $0.61',
+    key: [],
+  },
+  mix: {
+    title: 'Models',
+    pieces: [
+      { cells: 4, shade: 1 },
+      { cells: 6, shade: 2 },
+      { cells: 3, shade: 3 },
+      { cells: 1, shade: 4 },
+    ],
+    text: '',
+    key: [
+      { shade: 1, text: 'Family A · 4' },
+      { shade: 2, text: 'Family B · 6' },
+      { shade: 3, text: 'Family C · 3' },
+    ],
+  },
+  gap: '1 agent has no estimate',
+}
+const withDash = (dash: unknown) => (board: Record<string, unknown>) => ({ ...board, dash })
+const GOOD_DASH = withDash(DASH)
+// What a bar draws: its pieces' Texts, found by the blank run and the background each carries.
+type Found = { text?: string; props: Record<string, any> }
+type Looker = { findAll: (q: { type: string; text?: string | RegExp }) => Promise<Found[]> }
+const barOf = async (ui: Looker) =>
+  (await ui.findAll({ type: 'Text' })).filter(one => one.props.backgroundColor !== undefined && /^ +$/.test(one.text ?? ''))
+// The tile's own figure: the row's figure may have the same words (and is bold where its tone is good), but it comes first.
+const tileValue = async (ui: Looker, text: string) => (await ui.findAll({ type: 'Text', text })).filter(one => one.props.bold === true).pop()
+
+test('with a dashboard the board draws three tiles and no total line', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = GOOD_DASH
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const one = await tileValue(ui, 'est. +$0.31')
+    const two = await tileValue(ui, '3 agents')
+    const three = await tileValue(ui, 'est. -$0.12')
+
+    expect([one?.props.color, one?.props.bold], surface).toEqual(['success', true])
+    expect([two?.props.color, two?.props.bold], surface).toEqual(['inactive', true])
+    expect([three?.props.color, three?.props.bold], surface).toEqual(['error', true])
+    expect((await ui.find({ type: 'Text', text: '▲' }))?.props.color, surface).toBe('success')
+    expect((await ui.find({ type: 'Text', text: '▼' }))?.props.color, surface).toBe('error')
+
+    for (const label of ['saved', '1 working', 'above baseline']) {
+      expect((await ui.find({ type: 'Text', text: label }))?.props.dimColor, `${surface}: ${label}`).toBe(true)
+    }
+
+    // The total line is gone (the tiles are the total); the few agents and the note stay.
+    expect(await ui.find({ type: 'Text', text: 'Total · 3 agents, 1 working' }), surface).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: '517,100' }), surface).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: '● Write the tests' }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: HEAD }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: NOTE }), surface).toBeDefined()
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('the tiles are filled rounded boxes with the bubbles\' own fill and no visible line, on every surface', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = GOOD_DASH
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const tiles = (await ui.findAll({ type: 'Box' })).filter(one => one.props.backgroundColor === BUBBLE)
+
+    expect(tiles.length, surface).toBe(3)
+    expect(tiles.every(one => one.props.borderStyle === 'round' && one.props.borderColor === NO_LINE), surface).toBe(true)
+    expect(tiles.every(one => one.props.paddingLeft === 1 && one.props.paddingRight === 1), surface).toBe(true)
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('a bar is one colored run of blanks per piece, with the router\'s cells and its shade\'s color; the key follows', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = GOOD_DASH
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const pieces = await barOf(ui)
+
+    if (surface !== 'terminal') {
+      // A surface with pictures draws each bar as one picture and no blocks (tests below look at the pictures).
+      expect(pieces, surface).toEqual([])
+      expect((await ui.findAll({ type: 'Svg' })).filter(one => one.props.height === 10).length, surface).toBe(2)
+    }
+
+    expect(surface === 'terminal' ? pieces.map(one => [one.text?.length, one.props.backgroundColor]) : [], surface).toEqual(surface !== 'terminal' ? [] : [
+      [7, SHADE_HEX[0]],
+      [5, SHADE_HEX[5]],
+      [2, SHADE_HEX[6]],
+      [4, SHADE_HEX[1]],
+      [6, SHADE_HEX[2]],
+      [3, SHADE_HEX[3]],
+      [1, SHADE_HEX[4]],
+    ])
+
+    for (const text of ['Cost', 'est. $0.30 of $0.61', 'Models', 'Family A · 4', 'Family B · 6', 'Family C · 3']) {
+      expect((await ui.find({ type: 'Text', text }))?.props.dimColor, `${surface}: ${text}`).toBe(true)
+    }
+
+    // The key's squares carry the shade's color; the cost bar has no key, the mix bar three items.
+    const squares = await ui.findAll({ type: 'Text', text: '■' })
+
+    expect(squares.map(one => one.props.color), surface).toEqual([SHADE_HEX[1], SHADE_HEX[2], SHADE_HEX[3]])
+
+    // Wide: the title takes a 9-cell cell.
+    expect((await ui.findAll({ type: 'Box' })).filter(one => one.props.width === 9).length, surface).toBe(2)
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('a shade the module does not know is drawn as shade 0', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = withDash({
+    ...DASH,
+    cost: { ...DASH.cost, pieces: [{ cells: 3, shade: 9 }, { cells: 2, shade: -1 }, { cells: 4, shade: 2.5 }] },
+    mix: null,
+  })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await ui.press({ key: 'live' })
+  expect((await barOf(ui)).map(one => [one.text?.length, one.props.backgroundColor])).toEqual([
+    [3, SHADE_HEX[0]],
+    [2, SHADE_HEX[0]],
+    [4, SHADE_HEX[0]],
+  ])
+  await ui.unmount()
+})
+
+test('the gap line shows only when it has words; a null bar is not drawn', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  world.tweak = GOOD_DASH
+  await $.command.run({ command: 'routing', args: 'live', ...TYPED })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  expect((await ui.find({ type: 'Text', text: DASH.gap }))?.props.dimColor).toBe(true)
+  expect(await ui.find({ type: 'Text', text: 'Cost' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Models' })).toBeDefined()
+
+  world.tweak = withDash({ ...DASH, gap: '', cost: null })
+  await ui.press({ key: 'live' }) // closes the board
+  await ui.press({ key: 'live' }) // and opens it again, asking again
+
+  expect(await ui.find({ type: 'Text', text: DASH.gap })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Cost' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'est. $0.30 of $0.61' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Models' })).toBeDefined()
+  expect((await barOf(ui)).map(one => one.text?.length)).toEqual([4, 6, 3, 1])
+
+  world.tweak = withDash({ ...DASH, mix: null })
+  await ui.press({ key: 'live' })
+  await ui.press({ key: 'live' })
+  expect(await ui.find({ type: 'Text', text: 'Models' })).toBeUndefined()
+  expect(await ui.findAll({ type: 'Text', text: '■' })).toEqual([])
+  expect((await barOf(ui)).map(one => one.text?.length)).toEqual([7, 5, 2])
+  await ui.unmount()
+})
+
+test('a stale board draws every piece in shade 0 and the tile values dim', async ($, on) => {
+  const { world, clock } = engine(on, 'three')
+
+  world.tweak = GOOD_DASH
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await ui.press({ key: 'live' })
+  expect((await barOf(ui)).some(one => one.props.backgroundColor !== SHADE_HEX[0])).toBe(true)
+
+  world.hasPython = false // the next asking fails: the last board stays, grey
+  await $.command.run({ command: 'routing', args: 'live', ...TYPED })
+  await clock.settle()
+
+  expect(await ui.find({ type: 'Text', text: STALE })).toBeDefined()
+  expect((await barOf(ui)).length).toBe(7)
+  expect((await barOf(ui)).every(one => one.props.backgroundColor === SHADE_HEX[0])).toBe(true)
+
+  const value = await tileValue(ui, 'est. +$0.31')
+
+  expect([value?.props.color, value?.props.dimColor]).toEqual(['inactive', true])
+  await ui.unmount()
+})
+
+test('without a dashboard the board is drawn as before: all rows and the total, no tile, no bar', async ($, on) => {
+  engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+    expect(await ui.find({ type: 'Text', text: 'Total · 3 agents, 1 working' }), surface).toBeDefined()
+    expect((await ui.findAll({ type: 'Box' })).filter(one => one.props.backgroundColor !== undefined), surface).toEqual([])
+    expect(await barOf(ui), surface).toEqual([])
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('a dashboard that is not well formed is dropped and the rest of the board still draws', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const bad = [
+    { ...DASH, tiles: 'not a list' },
+    { ...DASH, tiles: [{ value: 3, label: 'x', tone: 'plain' }] },
+    { ...DASH, cost: { ...DASH.cost, pieces: [{ cells: -1, shade: 0 }] } },
+    { ...DASH, cost: { ...DASH.cost, pieces: [{ cells: 2.5, shade: 0 }] } },
+    { ...DASH, cost: { ...DASH.cost, pieces: [{ cells: Number.NaN, shade: 0 }] } },
+    { ...DASH, cost: { ...DASH.cost, pieces: [{ cells: 120, shade: 0 }, { cells: 81, shade: 1 }] } },
+    { ...DASH, mix: { ...DASH.mix, key: [{ shade: 1 }] } },
+    { ...DASH, mix: { ...DASH.mix, pieces: 'x' } },
+    'text',
+  ]
+
+  for (const dash of bad) {
+    world.tweak = withDash(dash)
+
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await $.command.run({ command: 'routing', args: 'live', ...TYPED })
+    // The old shape: the total line is drawn, no tile or bar.
+    expect(await ui.find({ type: 'Text', text: 'Total · 3 agents, 1 working' }), JSON.stringify(dash)).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '● Write the tests' }), JSON.stringify(dash)).toBeDefined()
+    expect(await barOf(ui), JSON.stringify(dash)).toEqual([])
+    expect((await ui.findAll({ type: 'Box' })).filter(one => one.props.backgroundColor !== undefined), JSON.stringify(dash)).toEqual([])
+    await ui.unmount()
+  }
+
+  // A bar that is exactly 200 cells wide is well formed.
+  world.tweak = withDash({ ...DASH, cost: { ...DASH.cost, pieces: [{ cells: 120, shade: 0 }, { cells: 80, shade: 1 }] } })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await $.command.run({ command: 'routing', args: 'live', ...TYPED })
+  expect((await barOf(ui)).map(one => one.text?.length).slice(0, 2)).toEqual([120, 80])
+  await ui.unmount()
+})
+
+test('a narrow row (under 60 columns) puts each bar under its title; a wide one beside it', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = GOOD_DASH
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'routing', args: 'live', ...TYPED })
+
+  for (const surface of SURFACES) {
+    for (const [bodyColumns, isWide] of [
+      [80, true],
+      [60, true],
+      [59, false],
+      [50, false],
+    ] as const) {
+      const ui = await $.ui.mount({ ...BAND, surface, props: { ...BAND.props, bodyColumns } })
+      const where = `${surface} at ${bodyColumns}`
+      const boxes = await ui.findAll({ type: 'Box' })
+      const stacked = boxes.filter(one => one.props.columnGap === 1 && one.props.flexDirection === 'column')
+
+      // The same pieces and words either way; the 9-cell title cell is only where the bar is beside its title.
+      expect((await barOf(ui)).map(one => one.text?.length), where).toEqual(surface === 'terminal' ? [7, 5, 2, 4, 6, 3, 1] : [])
+      expect((await ui.findAll({ type: 'Svg' })).filter(one => one.props.height === 10).length, where).toBe(surface === 'terminal' ? 0 : 2)
+      expect(await ui.find({ type: 'Text', text: 'est. $0.30 of $0.61' }), where).toBeDefined()
+      expect(boxes.filter(one => one.props.width === 9).length, where).toBe(isWide ? 2 : 0)
+      expect(stacked.length, where).toBe(isWide ? 0 : 2)
+      await ui.unmount()
+    }
+  }
+})
+
+// ---- pictures (surfaces with an Svg element), the status column and the totals line ----
+
+const WITH_PICTURES = ['desktop', 'vscode', 'mobile'] as const
+const STATUS_COLUMNS = [
+  { key: 'title', width: 28 },
+  { key: 'model', width: 20, min_columns: 67 },
+  { key: 'status', width: 12 },
+]
+const TOTALS = 'Today est. ₹780.04 · This month est. ₹5,361.85 (this folder)'
+// The 'three' board as the new router words it: a state and a status on each row, a columns list with `status`, totals.
+const newWords = (board: Record<string, any>) => ({
+  ...board,
+  columns: STATUS_COLUMNS,
+  totals: TOTALS,
+  rows: board.rows.map((one: Record<string, unknown>, at: number) => ({
+    ...one,
+    state: ['working', 'done', 'stopped'][at],
+    status: ['Working', 'Done', 'Stopped'][at],
+    status_tone: ['good', 'plain', 'bad'][at],
+  })),
+})
+type Many = { findAll: (q: { type: string; text?: string | RegExp }) => Promise<{ type?: string; text?: string; props: Record<string, any> }[]> }
+const pictures = async (ui: Many) => (await ui.findAll({ type: 'Svg' })).filter(one => one.props.source !== MARK)
+
+test('art: the mark is the official one, the icons are plain documents and a bar is rounded and proportional', () => {
+  expect(MARK.startsWith('<svg')).toBe(true)
+  expect(MARK).toContain('aria-label="Lymbix.ai mark"')
+
+  for (const name of ['spark', 'shield', 'flask', 'lock', 'figures', 'pause', 'starting', 'working', 'done', 'stopped']) {
+    const one = icon(name)
+
+    expect(one.startsWith('<svg'), name).toBe(true)
+    expect(one, name).toContain('viewBox="0 0 16 16"')
+    expect(one, name).not.toMatch(/<style|<script|<text|href|animate|url\(/)
+  }
+
+  expect(icon('')).toBe('')
+  expect(icon('nothing')).toBe('')
+  expect(icon('toString')).toBe('')
+
+  const one = barSvg([{ cells: 3, shade: 0 }, { cells: 1, shade: 1 }], shade => (shade === 0 ? '#111111' : '#222222'))
+
+  expect(one).toContain('width="220" height="10"')
+  expect(one).toContain('rx="5"')
+  expect(one).toContain('clip-path')
+  expect(one).toContain('<rect x="0" y="0" width="165" height="10" fill="#111111"/>')
+  expect(one).toContain('<rect x="165" y="0" width="55" height="10" fill="#222222"/>')
+  expect(barSvg([], () => '#000')).toBe('')
+  expect(barSvg([{ cells: 0, shade: 0 }], () => '#000')).toBe('')
+})
+
+test('bars are pictures on a surface that has them: 220 by 10, alt the title and its words; the blocks stay on the terminal', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = GOOD_DASH
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const bars = (await ui.findAll({ type: 'Svg' })).filter(one => one.props.height === 10)
+
+    if (surface === 'terminal') {
+      expect(bars, surface).toEqual([])
+      expect((await barOf(ui)).length, surface).toBe(7)
+    } else {
+      expect(bars.map(one => [one.props.width, one.props.height, one.props.alt]), surface).toEqual([
+        [220, 10, 'Cost: est. $0.30 of $0.61'],
+        [220, 10, 'Models: Family A · 4, Family B · 6, Family C · 3'],
+      ])
+      expect(String(bars[0]?.props.source).startsWith('<svg'), surface).toBe(true)
+      expect(await barOf(ui), surface).toEqual([])
+      expect(await ui.find({ type: 'Text', text: 'est. $0.30 of $0.61' }), surface).toBeDefined() // the words stay
+      expect((await ui.findAll({ type: 'Text', text: '■' })).length, surface).toBe(3) // the key stays
+    }
+
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('a row icon replaces the text mark where the router names a state; otherwise the mark', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = newWords
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const icons = (await pictures(ui)).filter(one => one.props.width === 14)
+
+    if (surface === 'terminal') {
+      expect(icons, surface).toEqual([])
+      expect(await ui.find({ type: 'Text', text: '● Write the tests' }), surface).toBeDefined()
+    } else {
+      expect(icons.map(one => [one.props.source, one.props.height]), surface).toEqual([
+        [icon('working'), 14],
+        [icon('done'), 14],
+        [icon('stopped'), 14],
+      ])
+      expect(await ui.find({ type: 'Text', text: 'Write the tests' }), surface).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: '● Write the tests' }), surface).toBeUndefined()
+    }
+
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('a state the module has no icon for draws the text mark', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = board => ({ ...board, rows: (board.rows as Record<string, unknown>[]).map(one => ({ ...one, state: 'paused' })) })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'live' })
+  expect((await pictures(ui)).filter(one => one.props.width === 14)).toEqual([])
+  expect(await ui.find({ type: 'Text', text: '● Write the tests' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the status column draws the status in the color of its tone on every surface; plain is dim', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = newWords
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const one = await ui.find({ type: 'Text', text: 'Working' })
+    const two = await ui.find({ type: 'Text', text: 'Done' })
+    const three = await ui.find({ type: 'Text', text: 'Stopped' })
+
+    expect([one?.props.color, one?.props.dimColor], surface).toEqual(['success', undefined])
+    expect([two?.props.color, two?.props.dimColor], surface).toEqual([undefined, true])
+    expect([three?.props.color, three?.props.dimColor], surface).toEqual(['error', undefined])
+    expect(await ui.find({ type: 'Text', text: 'est. +$0.10' }), surface).toBeUndefined() // no saved column was sent
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('the totals line is one dim line after the list and its earlier line and before the note, on every surface', async ($, on) => {
+  const { world } = engine(on, 'loss')
+
+  world.tweak = board => ({ ...board, totals: TOTALS })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+    const at = texts.indexOf(TOTALS)
+
+    expect(at, surface).toBeGreaterThan(-1)
+    expect(at, surface).toBeGreaterThan(texts.indexOf('+2 earlier (in the total)'))
+    expect(at, surface).toBeLessThan(texts.findIndex(one => one?.startsWith('est. = the same tokens')))
+    expect((await ui.find({ type: 'Text', text: TOTALS }))?.props.dimColor, surface).toBe(true)
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('an old router (none of the new fields) draws the board as before, with only the mark added on a surface with pictures', async ($, on) => {
+  engine(on, 'three')
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+    expect(await ui.find({ type: 'Text', text: '● Write the tests' }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'est. +$0.10' }), surface).toBeDefined()
+    expect(await pictures(ui), surface).toEqual([])
+    expect((await ui.findAll({ type: 'Svg' })).length, surface).toBe(surface === 'terminal' ? 0 : 1) // the mark
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('new fields of the wrong kind are dropped one by one and the row and the board stay', async ($, on) => {
+  const { world } = engine(on, 'three')
+
+  world.tweak = board => ({
+    ...board,
+    totals: 7,
+    rows: (board.rows as Record<string, unknown>[]).map((one, at) =>
+      at === 0
+        ? { ...one, state: 5, status: 'Working', status_tone: 'good' }
+        : at === 1
+          ? { ...one, state: 'done', status: 9, status_tone: 'good' }
+          : { ...one, state: 'done', status: 'Stopped', status_tone: 'blue' },
+    ),
+    columns: STATUS_COLUMNS,
+  })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'live' })
+  expect(await ui.find({ type: 'Text', text: '● Write the tests' })).toBeDefined() // its state was dropped: the mark
+  expect((await ui.find({ type: 'Text', text: 'Working' }))?.props.color).toBe('success') // its status stayed
+  expect(await ui.find({ type: 'Text', text: 'Find the login code' })).toBeDefined() // its picture stayed
+  expect((await pictures(ui)).filter(one => one.props.width === 14).length).toBe(2)
+  expect((await ui.find({ type: 'Text', text: 'Stopped' }))?.props.dimColor).toBe(true) // its tone was dropped: plain
+  expect(await ui.find({ type: 'Text', text: '7' })).toBeUndefined() // the totals were dropped
+  expect(await ui.find({ type: 'Text', text: NOTE })).toBeDefined()
   await ui.unmount()
 })

@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lymbix KPIs and Metrics</title>
+<meta name="description" content="The numbers that show what the Lymbix plugin for Claude Code gives you: cost per solved task on SWE-bench Verified, eight plain KPIs, and how each one is made.">
+<link rel="canonical" href="https://islamkmansoori.github.io/Lymbix.Ai/kpis.html">
+<link rel="icon" href="https://raw.githubusercontent.com/islamkmansoori/Lymbix.Ai/main/assets/icon.png">
+<style>
+:root{--bg:#f7f6f2;--card:#fff;--ink:#1d1d1b;--mute:#5c5b57;--line:#e2e0d8;--accent:#c4562f;--sonnet:#2f7fc4;--opus:#c4562f;--good:#2f8f4e;--bad:#c23b3b;--warn:#a8741a;--chip:#efede6}
+@media (prefers-color-scheme:dark){:root{--bg:#161614;--card:#1f1f1c;--ink:#ecebe6;--mute:#a3a29b;--line:#34332e;--accent:#e08a67;--sonnet:#5aa7e6;--opus:#e08a67;--good:#6cc58a;--bad:#ef7b7b;--warn:#e2b45a;--chip:#2a2926}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;padding:24px max(16px,env(safe-area-inset-left,0px)) 64px}
+.wrap{max-width:1040px;margin:0 auto}
+h1{font-size:28px;margin:0 0 4px;letter-spacing:-.01em}
+h2{font-size:20px;margin:40px 0 12px;padding-top:8px;border-top:1px solid var(--line)}
+h3{font-size:16px;margin:0 0 4px}
+p{margin:6px 0}
+.sub{color:var(--mute);margin:0 0 20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:20px;align-items:start}
+@media(max-width:760px){.hero{grid-template-columns:1fr}}
+.big{font-size:44px;font-weight:700;line-height:1.05;color:var(--good);letter-spacing:-.02em}
+.mute{color:var(--mute)}
+.tag{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:2px 8px;border-radius:99px;background:var(--chip);color:var(--mute);margin-right:6px}
+.t-measured{color:var(--good)}.t-estimate{color:var(--warn)}.t-bench{color:var(--sonnet)}.t-input{color:var(--accent)}
+.kpi .num{font-size:13px;color:var(--mute)}
+.kpi .ask{font-weight:600;margin:2px 0 6px}
+.kpi dl{margin:8px 0 0;font-size:13.5px}
+.kpi dt{font-weight:600;display:inline}
+.kpi dd{display:inline;margin:0}
+.kpi .row{margin:3px 0}
+.bars{display:grid;gap:8px;margin:10px 0}
+.bar{display:grid;grid-template-columns:minmax(120px,210px) 1fr 120px;gap:10px;align-items:center;font-size:13.5px}
+@media(max-width:640px){.bar{grid-template-columns:1fr}}
+.track{background:var(--chip);border-radius:6px;height:16px;position:relative;overflow:hidden}
+.fill{height:100%;border-radius:6px}
+.bar b{font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:600}
+.scroll{overflow-x:auto}
+details{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:8px 0}
+summary{cursor:pointer;font-weight:600}
+details p,details li{font-size:14px}
+code{font:12.5px ui-monospace,Menlo,monospace;background:var(--chip);padding:1px 5px;border-radius:4px}
+.note{border-left:3px solid var(--warn);background:var(--chip);padding:8px 12px;border-radius:0 8px 8px 0;font-size:14px;margin:12px 0}
+ul{margin:6px 0;padding-left:20px}
+a{color:var(--accent)}
+.legend span{margin-right:14px;font-size:13px}
+footer{margin-top:40px;color:var(--mute);font-size:13px}
+
+.settings{position:sticky;top:0;z-index:5;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 20px;display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;font-size:13.5px}
+.settings label{font-weight:600}
+.settings select,.settings input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px 8px;max-width:100%}
+.settings input{width:96px}
+.settings button{font:inherit;color:var(--ink);background:var(--chip);border:1px solid var(--line);border-radius:8px;padding:5px 10px;cursor:pointer}
+.settings .grow{flex:1 1 260px;min-width:0;color:var(--mute)}
+.usd{border-bottom:1px dotted var(--mute)}
+
+.five{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.five .card{padding:12px}
+.five .q{font-weight:700;margin:0 0 4px}
+.five .so{font-size:13.5px;color:var(--mute);margin:6px 0 0}
+.scr{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0;margin:14px 0}
+.scr .voice{font-style:italic;color:var(--mute);margin:2px 0 10px}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:10px 0}
+.lbl{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--mute);margin:0 0 4px}
+.shot{background:var(--chip);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12.5px;line-height:1.65;min-width:0;overflow-x:auto}
+.shot .cap{font-size:11px;color:var(--mute);display:block}
+.shot .ln{display:flex;flex-wrap:wrap;gap:3px 10px;align-items:center}
+.shot .dim{color:var(--mute)}
+.shot .ok{color:var(--good);font-weight:600}
+.btn{border:1px solid var(--line);border-radius:5px;padding:0 6px;background:var(--card);white-space:nowrap}
+.bub{border-radius:99px;padding:0 9px;background:color-mix(in srgb,var(--ink) 12%,transparent);white-space:nowrap}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--good);margin-right:5px;vertical-align:middle}
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:4px 0}
+.tile{background:color-mix(in srgb,var(--ink) 8%,transparent);border-radius:6px;padding:4px 8px;min-width:0}
+.tile b{display:block;font-size:15px}
+.mini{display:grid;grid-template-columns:40px minmax(60px,1fr) minmax(0,1.4fr);gap:8px;align-items:center;margin:3px 0}
+.mini .track{height:10px;display:flex;background:none}
+.mini .track i{display:block;height:100%}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px 20px;font-size:14px;margin-top:10px}
+.cols h4{margin:0 0 2px;font-size:13px}
+.cols ul{margin:0}
+.st{font-size:11px;font-weight:700;border-radius:99px;padding:1px 8px;background:var(--chip);white-space:nowrap}
+.st.done{color:var(--good)}.st.now{color:var(--sonnet)}.st.prop{color:var(--warn)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<p style="margin:0 0 8px"><a href="./">Lymbix</a> · <a href="https://github.com/islamkmansoori/Lymbix.Ai">GitHub</a></p>
+<h1>Lymbix: what you get, in numbers</h1>
+<p class="sub">KPIs and key metrics, first in plain words for anyone, then the full definition of each for an engineer. Version 0.14.0 · 2 Dec 2026.</p>
+
+<p class="legend">
+<span><span class="tag t-measured">Measured</span>counted from your own Claude Code records</span>
+<span><span class="tag t-estimate">Estimate</span>worked out at list prices, not a bill</span>
+<span><span class="tag t-bench">Benchmark</span>from a public test</span>
+<span><span class="tag t-input">Needs input</span>you or your workflow must fill it in</span>
+</p>
+
+<div class="settings" id="settings" aria-label="Settings">
+  <label for="cur">Currency</label>
+  <select id="cur"></select>
+  <label for="own">Your own rate</label>
+  <input id="own" type="number" min="0" step="any" placeholder="per US$1" aria-label="Your own exchange rate, units per one US dollar">
+  <button id="ownreset" type="button">Use shipped rate</button>
+  <span class="grow" id="curnote"></span>
+</div>
+
+<!-- ============ THE ONE KEY METRIC ============ -->
+<h2 style="border-top:0;margin-top:20px">The one key metric: cost per solved task</h2>
+<div class="card hero">
+  <div>
+    <div class="big">13% less</div>
+    <p><b>Same jobs done, 13% lower cost</b> than always using Opus at high effort: $4.01 against $4.62 for 20 of 21 real software bug fixes.</p>
+    <p class="mute">In plain words: <i>what you pay for each job that actually got done.</i> A cheap model that fails a job has not saved anything, so the metric counts only jobs that passed their tests.</p>
+    <p><span class="tag t-bench">Benchmark</span></p>
+  </div>
+  <div>
+    <h3>Whose test is it?</h3>
+    <ul>
+      <li><b>SWE-bench</b>, made by the <b>Princeton NLP group</b> (Jimenez, Yang, Wettig, Yao, Pei, Press, Narasimhan; paper <a href="https://arxiv.org/abs/2310.06770">arXiv:2310.06770</a>).</li>
+      <li><b>SWE-bench Verified</b>: a 500-task subset released in August 2024 by <b>OpenAI together with the SWE-bench authors</b>; 93 experienced Python developers checked that each task is clear, fairly tested and solvable (<a href="https://openai.com/index/introducing-SWE-bench-verified/">OpenAI announcement</a>; data on <a href="https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified">Hugging Face, princeton-nlp</a>).</li>
+      <li>"Solved" means every hidden test of the task passes.</li>
+    </ul>
+    <div class="note"><b>Read it honestly.</b> Lymbix ran 21 of the 500 tasks (pytest and pylint only), once per setting, on Claude Code's own cost estimate. It is a pilot, not an entry on the official leaderboard. Treat 13% as "worth testing on your own work", not as a promise.</div>
+  </div>
+</div>
+
+<h3 style="margin-top:20px">How the choices compared (21 tasks, 84 runs, all published in <code>bench/results/REPORT.md</code>)</h3>
+<div class="card">
+  <div class="bars" id="bench"></div>
+  <p class="mute" style="font-size:13px">Cost per solved task = total cost ÷ tasks solved. Look at the first row: Sonnet alone is cheapest per job but solved only 14 of 21, so seven jobs stayed undone. That is why the metric counts solved jobs, not only dollars.</p>
+</div>
+
+<div class="note">
+<b>The outside yardstick for this idea.</b> The published reference for "keep quality, cut cost by routing" is <b>RouteLLM</b>, from <b>LMSYS and UC Berkeley's Sky Computing Lab</b>. Its headline: a router kept 95% of the strong model's quality while sending only 26% of calls to it, about 48% cheaper than random routing; with extra training data 14% of calls and 75% cheaper (<a href="https://lmsys.org/blog/2024-07-01-routellm/">LMSYS post</a>, <a href="https://arxiv.org/abs/2406.18665">arXiv:2406.18665</a>). That test used chat benchmarks (for example MT-Bench), not software fixes and not Claude Code, so the two percentages must not be compared one to one. What carries over is the way of speaking: <i>how much cheaper, at what quality kept</i>.
+</div>
+
+<!-- ============ EIGHT KPIs ============ -->
+<h2>Eight numbers a non-technical person can read</h2>
+<p class="mute">Each answers one plain question. Together they say: how much did I save, can I trust it, and is it under control.</p>
+<div class="grid" id="kpis"></div>
+
+<h2>Worked example (arithmetic, not a measurement)</h2>
+<div class="card">
+<p>Claude Pro costs US$20 a month in the United States and Claude Code on Pro starts on Opus 5.5 (Anthropic's pages, 30 Nov 2026). Sonnet 5.5 is exactly half the Opus 5.5 list price for every kind of token.</p>
+<p>Suppose agents do 40% of the work and Lymbix moves that part from Opus to Sonnet. Usage falls by 40% × 50% = <b>20%</b>.</p>
+<ul>
+<li><b>Pay-per-token use:</b> $100 becomes $80.</li>
+<li><b>Same plan allowance:</b> 20 complex prompts become 25 (1 ÷ 0.8 = 1.25). Anthropic does not publish how a plan counts each model, so this is a calculation to test, and your <code>live</code> board shows the real figure for your own chat.</li>
+</ul>
+<p class="mute">One real chat of the author's on 2 Dec 2026 (45 tasks): estimated <b>$184.77 saved of $543.30</b> (34%) against running the same agents on Fable 5.2; agents went 27 to Opus 5.5 and 17 to Sonnet 5.5. A different baseline from the benchmark, so 34% and 13% answer different questions.</p>
+</div>
+
+
+<!-- ============ THE THREE SCREENS FOR MOST USERS ============ -->
+<h2 id="screens">What most users want to see on the three screens</h2>
+<p class="mute">The three screens are the row, the Live board and "What is this?". This part asks what the typical user feels at each one and which of the KPIs above answers it. Who "the 80%" are is our reading, not a measurement: a person on a flat monthly plan, who is not a token engineer and gives a screen between one and ten seconds.</p>
+
+<h3>Five feelings that decide whether they keep the plugin</h3>
+<div class="five">
+  <div class="card"><p class="q">"Will I run out?"</p>The fear is the plan limit, not a bill. They think "how far does my plan go", not in dollars.<p class="so">So: a percentage first (true on any plan), money second, in their own currency.</p></div>
+  <div class="card"><p class="q">"Is it making my work worse?"</p>A loss hurts about twice as much as the same gain pleases (loss aversion, Kahneman and Tversky). A saving that risks quality feels like a threat.<p class="so">So: show that hard work stayed on the stronger model, right beside the saving.</p></div>
+  <div class="card"><p class="q">"Is this number real?"</p>Two numbers that disagree, or a dollar saving on a flat plan with no explanation, end trust in every number.<p class="so">So: one count everywhere, "estimate" said once, plain words.</p></div>
+  <div class="card"><p class="q">"Am I in control?"</p>People accept automation they can see and switch off.<p class="so">So: "your main chat is never changed", one switch, nothing sent anywhere.</p></div>
+  <div class="card"><p class="q">"Don't make me read."</p>Show a little first and more on request (progressive disclosure, Nielsen Norman Group).<p class="so">So: glance, then summary, then detail. Most people stop at the summary.</p></div>
+</div>
+
+<div class="scr">
+  <h3>Screen 1 · The row <span class="mute" style="font-weight:400">(a glance, one second)</span></h3>
+  <p class="voice">"Is it on? Is it doing me any good?"</p>
+  <div class="pair">
+    <div><p class="lbl">Before (version 0.13.0)</p>
+      <div class="shot"><span class="cap">From the lymbix-ai plugin</span>
+        <div class="ln"><span>Lymbix: <span class="btn">On (agents only) ▾</span></span><span class="dim">models picked for 10 agents</span><span class="btn">What is this?</span><span class="btn">Live</span><span style="text-decoration:underline">GitHub</span><span class="btn">Close</span></div>
+      </div></div>
+    <div><p class="lbl">What most users want</p>
+      <div class="shot"><span class="cap">From the lymbix-ai plugin · closed</span>
+        <div class="ln"><span class="bub"><span class="dot"></span>Lymbix: On</span><span class="bub"><span class="dot"></span>2 agents working</span><span class="ok">34% saved ▲</span><span class="dim">est. $184.77</span></div>
+        <span class="cap" style="margin-top:6px">open</span>
+        <div class="ln"><span>Lymbix: <span class="btn">On (agents only) ▾</span></span><span class="ok">34% saved ▲</span><span class="dim">est. $184.77</span><span class="btn">What is this?</span><span class="btn">Live</span><span class="btn">Close</span></div>
+      </div></div>
+  </div>
+  <div class="cols">
+    <div><h4>Show</h4><ul><li>On or off, in one word.</li><li>One benefit number: K2 (percent saved) first, K1 (money) second.</li><li>What is working right now.</li></ul></div>
+    <div><h4>Take away</h4><ul><li>"models picked for 10 agents": it counts activity, not benefit.</li><li>The count that disagrees with the board (10 here, 27 there).</li><li>The GitHub link: it moves into "What is this?".</li></ul></div>
+  </div>
+</div>
+
+<div class="scr">
+  <h3>Screen 2 · Live <span class="mute" style="font-weight:400">(the summary, ten seconds)</span></h3>
+  <p class="voice">In this order: "How much did I gain?" "Did the hard work stay safe?" "What is it doing now?" "Is anything wrong?"</p>
+  <div class="pair">
+    <div><p class="lbl">Before (version 0.13.0)</p>
+      <div class="shot"><span class="cap">From the lymbix-ai plugin</span>
+        <div class="dim">Live · this chat · main chat on Sonnet 5.5 (your pick)</div>
+        <div>– Currency picker in the mo… &nbsp; not routed</div>
+        <div>– Currency in router.py (Py… &nbsp; not routed</div>
+        <div>× Currency picker in the mo… &nbsp; did not start</div>
+        <div>× Currency in router.py (Py… &nbsp; did not start</div>
+        <div class="dim">+23 earlier (in the total)</div>
+        <div>Total · 27 agents &nbsp; no estimate</div>
+        <div class="dim">est. = the same tokens on your main chat's model, at list prices. Not your bill.</div>
+      </div></div>
+    <div><p class="lbl">What most users want (drawn with the numbers of one real chat, 2 Dec 2026)</p>
+      <div class="shot"><span class="cap">From the lymbix-ai plugin</span>
+        <div class="dim">Live · this chat · your chat runs on Fable 5.2</div>
+        <div class="tiles">
+          <div class="tile"><b class="ok">34% saved ▲</b>est. $184.77</div>
+          <div class="tile"><b>44 agents</b>got a fitting model · 1 working</div>
+          <div class="tile"><b>27 kept strong</b>harder work stayed on Opus 5.5</div>
+        </div>
+        <div class="mini"><span class="dim">Cost</span><span class="track"><i style="width:66%;background:var(--mute)"></i><i style="width:34%;background:var(--good)"></i></span><span>est. $358.53 instead of $543.30</span></div>
+        <div class="mini"><span class="dim">Work</span><span class="track"><i style="width:61%;background:var(--opus)"></i><i style="width:39%;background:var(--sonnet)"></i></span><span>Opus 5.5 · 27 harder &nbsp; Sonnet 5.5 · 17 routine</span></div>
+        <div><span class="dot"></span>Currency picker in the row &nbsp; Sonnet 5.5 &nbsp; working</div>
+        <div class="dim">✓ Currency in the router &nbsp; Sonnet 5.5 &nbsp; done</div>
+        <div class="dim">Today est. $212.40 · This month est. $1,460.00 <i>(example figures: not measured yet)</i></div>
+        <div class="dim">Estimates at list prices. Not your bill.</div>
+      </div></div>
+  </div>
+  <div class="cols">
+    <div><h4>Show</h4><ul><li>K2 and K1 as the headline, with the cost it replaced as the anchor ("instead of").</li><li>K5 turned into a reassurance: how much stayed on the stronger model.</li><li>K4 as one count, the same number as the row.</li><li>Only the agents that matter now.</li><li>Today and this month: the growing total is what makes people keep it.</li></ul></div>
+    <div><h4>Take away</h4><ul><li>The tokens tile: most people do not know what a token is, and "996M" reads as a warning.</li><li>"not routed", "did not start", "no estimate": none is a failure, all three read like one.</li><li>The word "routed", and "est." repeated on every figure.</li><li>A red minus when Lymbix gave a hard task a stronger model than your chat: say "2 harder tasks got a stronger model (est. $1.20 more)".</li></ul></div>
+  </div>
+</div>
+
+<div class="scr">
+  <h3>Screen 3 · "What is this?" <span class="mute" style="font-weight:400">(read once, decides trust)</span></h3>
+  <p class="voice">"What does it do to my work? Is it safe? Is it proven? Can I switch it off? Does my data go anywhere?"</p>
+  <div class="pair">
+    <div><p class="lbl">Before (version 0.13.0)</p>
+      <div class="shot"><span class="cap">From the lymbix-ai plugin</span>
+        <div class="dim">Lymbix picks the model for agents only: the side tasks Claude starts (subagents).</div>
+        <div class="dim">Your main chat is not changed. Its model is the one you pick (model picker or /model).</div>
+        <div class="dim">Savings shown are estimates at API list prices. They are not your bill.</div>
+      </div></div>
+    <div><p class="lbl">What most users want</p>
+      <div class="shot"><span class="cap">From the lymbix-ai plugin</span>
+        <div><b>What you get.</b> Side tasks (agents) each get a model that fits: routine work a lighter one, harder or risky work the stronger one. It costs less at list prices and should make a plan go further.</div>
+        <div><b>Safe.</b> Your main chat is never changed. Switch Lymbix off in the list at any time.</div>
+        <div><b>Tested.</b> On 21 real bug fixes from SWE-bench Verified (Princeton, OpenAI): the same 20 solved for 13% less. A small pilot.</div>
+        <div><b>Private.</b> No tracking. Lymbix sends nothing anywhere.</div>
+        <div class="dim">Savings are estimates at list prices, shown in your currency. They are not your bill.</div>
+        <div class="ln" style="margin-top:4px"><span>Currency: <span class="btn">Automatic (₹ INR) ▾</span></span><span class="dim">US$1 = ₹92.50 · ECB rates, 1 Dec 2026</span><span style="text-decoration:underline">GitHub</span></div>
+      </div></div>
+  </div>
+  <div class="cols">
+    <div><h4>Show</h4><ul><li>The benefit first, in the user's own terms.</li><li>Safety and the off switch.</li><li>KB as proof, with the names people recognise, and its limit in three words.</li><li>Privacy in one line.</li><li>The set-once settings: currency.</li></ul></div>
+    <div><h4>Take away</h4><ul><li>"subagents" and "API list prices": explain, or drop.</li><li>Starting with what it does not do. Start with what the person gets.</li></ul></div>
+  </div>
+</div>
+
+<h3>How version 0.14.0 draws it</h3>
+<div class="card"><img src="row-preview.png" alt="The Lymbix-AI row in version 0.14.0, closed, with the live board and with the explainer, on a light and a dark panel" style="max-width:100%;height:auto;border-radius:8px"><p class="mute" style="font-size:13px">A drawing, not a screenshot: the real logo mark, icons and bars the plugin sends, laid out the way the VS Code panel lays out a plugin row.</p></div>
+
+<h3>Never on these three screens (keep for the engineer)</h3>
+<div class="card"><ul>
+<li>Tokens of any kind, cache figures, effort names, rule scores, the pairing of re-sent calls.</li>
+<li>K6 and K7: they need someone to record outcomes. The 80% will not, and a screen that asks them to feels like homework.</li>
+<li>K8 (spend against a limit) only for a person who set a limit, as one line on the board.</li>
+<li>K3 ("20 prompts become 25") stays an example in the README until a real with-and-without run measures it.</li>
+</ul></div>
+
+<h3>What changed in the plugin</h3>
+<div class="card scroll"><table>
+<tr><th>Change</th><th>Why (which feeling)</th><th>Status</th></tr>
+<tr><td>One count everywhere, no rows that look like failures, three tiles and two bars</td><td>Is this number real?</td><td><span class="st done">In version 0.14.0</span></td></tr>
+<tr><td>Money in the person's own currency, chosen automatically</td><td>Is this number real?</td><td><span class="st done">In version 0.14.0</span></td></tr>
+<tr><td>Percent first on the row and the board</td><td>Will I run out?</td><td><span class="st done">In version 0.14.0</span></td></tr>
+<tr><td>Third tile "kept strong" in place of tokens</td><td>Is it making my work worse?</td><td><span class="st done">In version 0.14.0</span></td></tr>
+<tr><td>Plain words: no "routed", "est." said once</td><td>Don't make me read</td><td><span class="st done">In version 0.14.0</span></td></tr>
+<tr><td>"What is this?" rewritten: benefit, safe, tested, private; GitHub link moved here</td><td>Am I in control?</td><td><span class="st done">In version 0.14.0</span></td></tr>
+<tr><td>A harder task given a stronger model is said in words, not as a red minus</td><td>Is it making my work worse?</td><td><span class="st done">In version 0.14.0</span></td></tr>
+<tr><td>Today and this month totals</td><td>Will I run out?</td><td><span class="st done">In version 0.14.0, for one folder, from the day it is installed</span></td></tr>
+</table></div>
+
+<!-- ============ ENGINEER VIEW ============ -->
+<h2>Engineer's view: how each number is made</h2>
+<p class="mute">For a software developer or token-optimization engineer who wants to audit it. Every figure comes from <code>scripts/router.py</code>; the screen only draws what it returns.</p>
+
+<details open><summary>The token and cost model (shared by K1, K2, K5, K8)</summary>
+<ul>
+<li><b>Source:</b> Claude Code's own session transcripts under <code>~/.claude/projects</code>. Nothing is sent anywhere.</li>
+<li><b>Five token kinds</b> per reply: input, output, cache read, 5-minute cache write, 1-hour cache write (<code>ZERO = [0,0,0,0,0]</code>). Each has its own list price; context-size price tiers are applied (<code>price_at</code>, <code>price_tiers</code>).</li>
+<li><b>Cost</b> = Σ tokens of each kind × list price of that model. API-equivalent dollars: a subscription is billed differently.</li>
+<li><b>Baseline</b> = the same tokens priced on the main chat's model. This "same tokens" assumption is contested: a stronger model may need fewer turns, a weaker one more. Hence every saved figure is labelled <i>est.</i></li>
+<li><b>Why a token count can look huge</b> (996M in one real chat): it includes cache reads, which are priced far below fresh input. Read tokens next to cost, never alone. From 0.14.0 tokens are no longer on the board; they are in <code>live --json</code>.</li>
+<li><b>Auto-mode pairing:</b> in auto mode the first routed call is refused and re-sent. <code>effective_rows</code> joins the refused row with its identical re-send (same description, type, model, effort, within <code>live.resend_seconds</code> = 600) so one agent counts once.</li>
+<li><b>Known gap:</b> <code>report</code> and <code>savings</code> still count the old way and can under-count the router's own choices when re-sends are present.</li>
+</ul></details>
+
+<details><summary>K1 Saved so far, K2 Saved %</summary>
+<ul>
+<li><b>Formula:</b> K1 = Σ over routed agents of (cost at baseline − cost at chosen model). K2 = K1 ÷ baseline cost.</li>
+<li><b>Where:</b> <code>router.py live</code> (board tiles and cost bar, <code>dash</code>), <code>router.py savings</code> for a period.</li>
+<li><b>Bias:</b> list prices; same-token assumption; agents with no usage record show "no estimate" and are left out and named in the "Not counted" line.</li>
+<li><b>Check it:</b> read the five token kinds of one agent in its transcript, price them by hand, compare with its board row.</li>
+</ul></details>
+
+<details><summary>Currency: how the page and the plugin choose and convert</summary>
+<ul>
+<li><b>Display only.</b> Model prices, the cache and every machine-read number stay in US dollars. Only the words on the screen change. The anonymous <code>report</code> that people may share stays in US dollars so reports can be added up.</li>
+<li><b>Rates:</b> one shipped table, 35 currencies, units per US$1. The ECB euro reference rates of 1 Dec 2026 (read through api.frankfurter.dev); AED, SAR, QAR, BHD and OMR are fixed pegs to the dollar. Neither the page nor the plugin goes online to refresh them, so a rate ages: the plugin says so when it is older than 120 days. Your own rate always wins (page: the "Your own rate" box; plugin: <code>currency.rates.&lt;CODE&gt;</code> in your rules file).</li>
+<li><b>Smart choice, page:</b> the browser language's region; a US region counts as weak (many computers default to en-US), so a time zone that names another country wins; nothing known means US dollars. Your pick is kept in this browser only.</li>
+<li><b>Smart choice, plugin:</b> the machine's region setting (on a Mac the Region override such as India wins over the language), then the locale variables; checked at most once a day, never over the network. Change it in the open row's <b>Currency:</b> list or with <code>router.py currency AED</code> (<code>auto</code> goes back to the smart choice). Your pick is saved in your own machine-wide rules file.</li>
+<li><b>Budget limits</b> in the config stay in US dollars; the <code>budget</code> screen shows both.</li>
+<li><b>Currencies not in the table</b> (for example PKR, EGP, KWD, NGN): the choice falls back to US dollars until you add a rate yourself.</li>
+</ul></details>
+
+<details><summary>K3 Extra work in the same plan</summary>
+<ul>
+<li><b>Formula:</b> multiplier = 1 ÷ (1 − s), s = share of plan usage saved. s = (agent share of work) × (1 − cheaper price ÷ dearer price).</li>
+<li><b>Status:</b> arithmetic only. Plan allowance counting per model is not public, so the router does not claim it as a result.</li>
+<li><b>To make it measured:</b> run the same prompt set on one plan with and without routing and count prompts until the window limit (needs plan allowance; not run).</li>
+</ul></details>
+
+<details><summary>K4 Agents routed (coverage)</summary>
+<ul>
+<li><b>Formula:</b> routed starts ÷ all agent starts seen by the hook. <code>router.py audit</code> prints routed, kept (caller set model or effort), skipped (agent types in <code>skip_agent_types</code>).</li>
+<li><b>Source:</b> the hook's log written by <code>route_agent.py</code>.</li>
+<li><b>Limits:</b> covers the Agent tool only. Workflow runs and the main chat are not routed.</li>
+</ul></details>
+
+<details><summary>K5 Cheaper-model share</summary>
+<ul>
+<li><b>Formula:</b> agents on a cheaper family ÷ routed agents. The board's model bar shows the top three models and "other" (<code>MIX_GROUPS</code>).</li>
+<li><b>Reading:</b> a high share with a high first-time pass rate (K6) is the good case. A high share with many retries means cost moved, not fell.</li>
+</ul></details>
+
+<details><summary>K6 Right first time, K7 Why things failed</summary>
+<ul>
+<li><b>Source:</b> the outcome log <code>docs/model-router-log.md</code>, one row per finished task, added by <code>router.py record</code>: score, signals, chosen, ran, first-try pass, worker retries, other failures, review findings, rework.</li>
+<li><b>K6</b> = first-try passes ÷ tasks. <b>K7</b> splits failures by cause: worker (try a stronger model), environment (fix the setup), task (ask a person). <code>router.py cause</code> suggests the cause from failing output; the same failure fingerprint on two models stops the loop.</li>
+<li><b>Needs input:</b> the log fills only when your workflow or you record outcomes. Below 10 tasks <code>summary</code> says it is too few to change rules.</li>
+<li><b>Limit:</b> passing tests are evidence, not proof; keep a review for critical or risky tasks.</li>
+</ul></details>
+
+<details><summary>K8 Spend against your limit</summary>
+<ul>
+<li><b>Source:</b> <code>router.py budget</code>: API-equivalent spend today, last 7 days and this month against <code>budget.daily / weekly / monthly</code> (0 = no limit).</li>
+<li><b>Action:</b> with <code>throttle</code> on, the hook caps first attempts of ordinary tasks at <code>throttle_rung</code> once spend passes <code>throttle_at</code> of the daily limit. Critical and risky tasks and retries are never capped. It reports and lowers the start; it does not stop work.</li>
+</ul></details>
+
+<details><summary>KB Cost per solved task (benchmark)</summary>
+<ul>
+<li><b>Formula:</b> total cost of all runs ÷ tasks solved, per way of choosing. Data: <code>bench/data/swe-bench-verified.json</code>, runs in <code>bench/results/runs.jsonl</code>, method in <code>bench/README.md</code>, run with <code>bench/run.py</code> on a Claude login in safe mode.</li>
+<li><b>Held-out check:</b> 24 starting rules were tuned on one half of the tasks and scored on the other half (10 tasks); the chosen rule solved 10 of 10 for $1.23 against $1.87 for always Opus high.</li>
+<li><b>Hindsight floor:</b> knowing the right rung in advance would cost $2.70 for the same 20 tasks (42% below always Opus high). The gap between $4.01 and $2.70 is the room a better predictor could still win.</li>
+<li><b>Weakness:</b> one run per task and rung; two Python libraries; Claude Code's own cost estimate. A repeated-run benchmark and a with/without run on the full 500 are proposed and not approved.</li>
+</ul></details>
+
+<!-- ============ NOT MEASURED ============ -->
+<h2>What is not measured yet</h2>
+<div class="card">
+<ul>
+<li><b>Time saved</b> and <b>quality beyond tests</b>: no screen reports either.</li>
+<li><b>Real plan allowance gained</b> (K3 stays arithmetic).</li>
+<li><b>Other people's savings</b>: the router sends nothing. Only voluntary <code>report</code> posts add up in public, and that running total is small so far.</li>
+<li><b>Savings from the router alone</b>: <code>savings</code> includes models picked by hand before Lymbix; the router-only figure needs sessions with the plugin on.</li>
+</ul>
+</div>
+
+<h2>Sources</h2>
+<ul>
+<li><a href="https://openai.com/index/introducing-SWE-bench-verified/">OpenAI: Introducing SWE-bench Verified</a></li>
+<li><a href="https://arxiv.org/abs/2310.06770">Jimenez et al., SWE-bench (Princeton NLP), arXiv:2310.06770</a></li>
+<li><a href="https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified">princeton-nlp/SWE-bench_Verified dataset</a></li>
+<li><a href="https://lmsys.org/blog/2024-07-01-routellm/">LMSYS: RouteLLM</a> and <a href="https://arxiv.org/abs/2406.18665">arXiv:2406.18665</a></li>
+<li>Lymbix: <code>bench/results/REPORT.md</code>, <code>README.md</code>, <code>scripts/router.py</code> (local, v0.14.0)</li>
+</ul>
+
+<footer>Figures from <code>bench/results/REPORT.md</code> in the repository and one live board of 2 Dec 2026. Outside facts were looked up on 2 Dec 2026 and can change.</footer>
+</div>
+
+<script>
+// Benchmark: [label, total cost, solved of 21, colour var]
+var BENCH=[
+ ["Always Sonnet, medium effort",1.62,14,"--sonnet"],
+ ["Always Opus, high effort",4.62,20,"--opus"],
+ ["Always Opus, extra-high effort",5.50,20,"--opus"],
+ ["Start cheap, climb one step on failure",4.38,20,"--accent"],
+ ["Start cheap, jump to Opus on failure (Lymbix default)",4.01,20,"--good"],
+ ["Best choice known in advance (hindsight)",2.70,20,"--mute"]
+];
+var max=0.30, el=document.getElementById("bench");
+BENCH.forEach(function(r){
+  var per=r[1]/r[2];
+  var d=document.createElement("div");d.className="bar";
+  d.innerHTML='<span>'+r[0]+'</span><span class="track"><span class="fill" style="display:block;width:'+Math.min(100,per/max*100)+'%;background:var('+r[3]+')"></span></span><b>$'+per.toFixed(2)+' · '+r[2]+'/21</b>';
+  el.appendChild(d);
+});
+
+var KPIS=[
+ {n:"K1",ask:"How much money has it saved?",tag:"estimate",
+  what:"Estimated money saved so far, against running the same agents on your main chat's model.",
+  ex:"+$184.77 of $543.30 (one real chat)",where:"Board, first tile (green arrow)",good:"Higher is better."},
+ {n:"K2",ask:"How big is the saving?",tag:"estimate",
+  what:"The saving as a share of what the same work would have cost.",
+  ex:"34% in one real chat; 13% in the benchmark",where:"Board cost bar; <code>savings</code>",good:"Higher is better, if K6 stays high."},
+ {n:"K3",ask:"How much more can I do on my plan?",tag:"estimate",
+  what:"Extra prompts in the same plan window. Arithmetic from the price gap, not a measurement.",
+  ex:"20 prompts become 25",where:"Worked example below",good:"Higher is better."},
+ {n:"K4",ask:"How much of my agent work is being routed?",tag:"measured",
+  what:"Share of agent starts that Lymbix chose for, against ones you set by hand or skipped.",
+  ex:"44 of 45 tasks routed (one real chat, 2 Dec 2026)",where:"Board second tile; <code>audit</code>",good:"Higher means more is covered."},
+ {n:"K5",ask:"Which models are doing the work?",tag:"measured",
+  what:"The mix of models the agents ran on, one colour each.",
+  ex:"Opus 5.5 ×27, Sonnet 5.5 ×17",where:"Board model bar",good:"More cheaper-model work, with K6 held, is the saving."},
+ {n:"K6",ask:"Did the work come out right the first time?",tag:"input",
+  what:"Share of finished tasks that passed on the first try. The check that a saving is not a cut in quality.",
+  ex:"first try 6/7 (made-up example)",where:"<code>record</code> then <code>summary</code>",good:"Higher is better. A fall means the router started too low."},
+ {n:"K7",ask:"When something failed, whose fault was it?",tag:"input",
+  what:"Failures sorted into the agent's work, the setup, or the task, so the fix is the right one.",
+  ex:"environment 2, worker 1, task 0 (made-up example)",where:"<code>cause</code>; <code>summary</code>",good:"Fewer repeats of the same failure."},
+ {n:"K8",ask:"Am I within my spending limit?",tag:"measured",
+  what:"Spend today, this week and this month against the limits you set, at list prices.",
+  ex:"$12.40 of $20 today (made-up example)",where:"<code>budget</code>",good:"Under 100%; status shows ok, warning or over."}
+];
+var TAGS={measured:["Measured","t-measured"],estimate:["Estimate","t-estimate"],input:["Needs input","t-input"]};
+var box=document.getElementById("kpis");
+KPIS.forEach(function(k){
+  var t=TAGS[k.tag];
+  var c=document.createElement("div");c.className="card kpi";
+  c.innerHTML='<div class="num">'+k.n+' · <span class="tag '+t[1]+'">'+t[0]+'</span></div>'+
+   '<div class="ask">'+k.ask+'</div><p>'+k.what+'</p><dl>'+
+   '<div class="row"><dt>Looks like: </dt><dd>'+k.ex+'</dd></div>'+
+   '<div class="row"><dt>Where to see it: </dt><dd>'+k.where+'</dd></div>'+
+   '<div class="row"><dt>Good is: </dt><dd>'+k.good+'</dd></div></dl>';
+  box.appendChild(c);
+});
+
+// ---------- Currency setting ----------
+// Shared table (same rates as the plugin's config): units of currency per 1 US dollar.
+var CUR={"as_of":"2026-12-01","rates":{"USD":1.0,"AED":3.6725,"SAR":3.75,"QAR":3.64,"BHD":0.376,"OMR":0.3845,"AUD":1.5039,"BRL":5.5566,"CAD":1.4257,"CHF":0.84285,"CNY":6.6646,"CZK":22.332,"DKK":6.8522,"EUR":0.91684,"GBP":0.76596,"HKD":7.8377,"HUF":337.9,"IDR":18361,"ILS":3.2435,"INR":92.5,"ISK":125.79,"JPY":159.87,"KRW":1327.45,"MXN":19.5819,"MYR":4.133,"NOK":9.7977,"NZD":1.8371,"PHP":63.764,"PLN":4.0731,"RON":4.8987,"SEK":10.265,"SGD":1.2914,"THB":33.835,"TRY":50.833,"ZAR":17.3409},"countries":{"AT":"EUR","BE":"EUR","BG":"EUR","HR":"EUR","CY":"EUR","EE":"EUR","FI":"EUR","FR":"EUR","DE":"EUR","GR":"EUR","IE":"EUR","IT":"EUR","LV":"EUR","LT":"EUR","LU":"EUR","MT":"EUR","NL":"EUR","PT":"EUR","SK":"EUR","SI":"EUR","ES":"EUR","AD":"EUR","MC":"EUR","SM":"EUR","VA":"EUR","US":"USD","GB":"GBP","IN":"INR","AE":"AED","SA":"SAR","QA":"QAR","BH":"BHD","OM":"OMR","JP":"JPY","CN":"CNY","HK":"HKD","SG":"SGD","AU":"AUD","NZ":"NZD","CA":"CAD","CH":"CHF","LI":"CHF","SE":"SEK","NO":"NOK","DK":"DKK","IS":"ISK","PL":"PLN","CZ":"CZK","HU":"HUF","RO":"RON","BR":"BRL","MX":"MXN","ZA":"ZAR","TR":"TRY","IL":"ILS","KR":"KRW","ID":"IDR","MY":"MYR","PH":"PHP","TH":"THB"},"zero":["JPY","KRW","IDR","HUF"]};
+var TZ={"Asia/Dubai":"AE","Asia/Muscat":"OM","Asia/Riyadh":"SA","Asia/Qatar":"QA","Asia/Bahrain":"BH","Asia/Kolkata":"IN","Asia/Calcutta":"IN","Europe/London":"GB","Europe/Paris":"FR","Europe/Berlin":"DE","Europe/Madrid":"ES","Europe/Rome":"IT","Europe/Amsterdam":"NL","Europe/Zurich":"CH","Europe/Stockholm":"SE","Europe/Oslo":"NO","Europe/Copenhagen":"DK","Europe/Istanbul":"TR","America/New_York":"US","America/Chicago":"US","America/Denver":"US","America/Los_Angeles":"US","America/Toronto":"CA","America/Sao_Paulo":"BR","America/Mexico_City":"MX","Australia/Sydney":"AU","Pacific/Auckland":"NZ","Asia/Singapore":"SG","Asia/Tokyo":"JP","Asia/Hong_Kong":"HK","Asia/Shanghai":"CN","Asia/Seoul":"KR","Asia/Jakarta":"ID","Asia/Kuala_Lumpur":"MY","Asia/Manila":"PH","Asia/Bangkok":"TH","Africa/Johannesburg":"ZA","Asia/Jerusalem":"IL"};
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,v);}catch(e){return null;}}
+function regionOf(tag){var m=/[-_]([A-Za-z]{2})(?:[-_]|$)/.exec(tag||"");return m?m[1].toUpperCase():"";}
+// Smart choice: the browser language's region; a US region is weak (many installs default to en-US),
+// so where the time zone names a different country that country wins; no match falls back to USD.
+function detect(){
+  var langs=(navigator.languages&&navigator.languages.length)?navigator.languages:[navigator.language||""];
+  var reg="";for(var i=0;i<langs.length&&!reg;i++){var r=regionOf(langs[i]);if(CUR.countries[r])reg=r;}
+  var tz="";try{tz=TZ[Intl.DateTimeFormat().resolvedOptions().timeZone]||"";}catch(e){}
+  var country=(reg&&reg!=="US")?reg:(tz&&CUR.countries[tz]?tz:reg);
+  return (country&&CUR.countries[country])||"USD";
+}
+var choice=store("lymbix.currency")||"auto";
+function inUse(){return choice==="auto"?detect():choice;}
+function rateOf(code){var o=parseFloat(store("lymbix.rate."+code));return (o>0)?o:CUR.rates[code];}
+function fmt(usd){
+  var code=inUse(),v=usd*rateOf(code),zero=CUR.zero.indexOf(code)>=0,digits=zero?0:2;
+  try{return new Intl.NumberFormat(navigator.language||"en",{style:"currency",currency:code,minimumFractionDigits:digits,maximumFractionDigits:digits}).format(v);}
+  catch(e){return code+" "+v.toFixed(digits);}
+}
+// Every "$12.34" in the page text becomes a span that keeps its US-dollar value and is redrawn on a change.
+function mark(root){
+  var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null),nodes=[],n;
+  while((n=w.nextNode())){var pr=n.parentNode;
+    if(pr.closest&&(pr.closest("script,style,select,option,.settings,code"))||pr.classList.contains("usd"))continue;
+    if(/\$\d/.test(n.nodeValue))nodes.push(n);}
+  nodes.forEach(function(t){
+    var frag=document.createDocumentFragment(),txt=t.nodeValue,re=/\$(\d[\d,]*(?:\.\d+)?)/g,last=0,m;
+    while((m=re.exec(txt))){
+      if(m.index>0&&/[A-Za-z]/.test(txt.charAt(m.index-1)))continue; // "US$1" is a rate or a US price: leave it
+      frag.appendChild(document.createTextNode(txt.slice(last,m.index)));
+      var sp=document.createElement("span");sp.className="usd";sp.setAttribute("data-usd",m[1].replace(/,/g,""));sp.textContent=m[0];frag.appendChild(sp);
+      last=m.index+m[0].length;}
+    frag.appendChild(document.createTextNode(txt.slice(last)));
+    t.parentNode.replaceChild(frag,t);});
+}
+function render(){
+  var code=inUse(),els=document.querySelectorAll(".usd");
+  for(var i=0;i<els.length;i++){var usd=parseFloat(els[i].getAttribute("data-usd"));
+    els[i].textContent=fmt(usd);els[i].title=code==="USD"?"US dollars":"US$"+usd.toLocaleString("en-US",{minimumFractionDigits:2})+" at 1 US$ = "+rateOf(code)+" "+code;}
+  var own=store("lymbix.rate."+code);
+  document.getElementById("own").value=own||"";
+  document.getElementById("curnote").textContent=code==="USD"
+    ? "US dollars, as in the benchmark and the price lists. Hover a figure to see the US dollar value."
+    : (choice==="auto"?"Chosen for you from your browser: "+code+". ":"")+"1 US$ = "+rateOf(code)+" "+code+(own?" (your own rate)":" (ECB reference rates, "+CUR.as_of+"; AED, SAR, QAR, BHD and OMR are fixed pegs). Estimates only, nothing is fetched.");
+}
+function build(){
+  var sel=document.getElementById("cur"),det=detect(),names;
+  try{names=new Intl.DisplayNames(["en"],{type:"currency"});}catch(e){names=null;}
+  var opts=[["auto","Automatic ("+det+")"]];
+  Object.keys(CUR.rates).sort().forEach(function(c){var nm=names?names.of(c):"";opts.push([c,c+(nm&&nm!==c?" · "+nm:"")]);});
+  sel.innerHTML="";opts.forEach(function(o){var op=document.createElement("option");op.value=o[0];op.textContent=o[1];sel.appendChild(op);});
+  sel.value=choice;
+  sel.onchange=function(){choice=sel.value;store("lymbix.currency",choice==="auto"?null:choice);render();};
+  document.getElementById("own").onchange=function(){var c=inUse(),v=parseFloat(this.value);store("lymbix.rate."+c,v>0?String(v):null);render();};
+  document.getElementById("ownreset").onclick=function(){store("lymbix.rate."+inUse(),null);render();};
+}
+mark(document.querySelector(".wrap"));build();render();
+</script>
+</body>
+</html>

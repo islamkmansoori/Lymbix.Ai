@@ -1,3 +1,5 @@
+<p><img src="assets/brand/lymbix-logo.svg" alt="Lymbix.ai" width="320"></p>
+
 # Lymbix
 
 **Stop picking a model by hand for every Claude Code subagent. Routine subagent work starts on Sonnet instead of your top model, and work you mark critical or risky starts on Opus.**
@@ -63,7 +65,7 @@ Needs Claude Code and Python 3.9 or later (`python3`, `python`, or the `py` laun
 **Check that it works.** Ask Claude "is the model router working?", or type `/lymbix-ai:route-task is the router working?`. The answer is one screen:
 
 ```
-Lymbix 0.13.0
+Lymbix 0.14.0
 - Rules: built in. Nothing to set up; `init` writes a copy to edit if you want other rules.
 - Hook: on. Subagents get one of: sonnet/medium, sonnet/high, opus/high, opus/xhigh.
 - Left alone: Explore, claude-code-guide, statusline-setup, calls that name their own model or effort.
@@ -146,10 +148,10 @@ In Claude Code the closed row is two small parts above the prompt box, with the 
 
 ```
 From the lymbix-ai plugin
-(● Auto model: On)  (○ 17 agents)  est. +$0.42 ▲
+(● Lymbix-AI: On)  (○ 17 agents)  34% saved ▲
 ```
 
-In the Claude Code extension for VS Code each part is a bubble: a grey filled, rounded shape with a mark inside and the words underlined. The words are the part to click. The mark is green while it reports something live (routing on, agents working), in the same green as Claude Code's own agents dot, and grey otherwise. On the terminal, the desktop app and the phone each part is a button, with the mark in the button's words (`[● Auto model: On]`). It cannot be identical to Claude Code's own bubble: a plugin can make only two kinds of clickable thing there, the extension's standard button (fixed border, one colour) and a text link. The bubble is built from a filled box with a text link inside, so its corners are slightly rounded instead of fully round and its words are underlined in the link colour.
+In the Claude Code extension for VS Code each part is a bubble: a grey filled, rounded shape with a mark inside and the words underlined. The words are the part to click. The mark is green while it reports something live (routing on, agents working), in the same green as Claude Code's own agents dot, and grey otherwise. On the terminal, the desktop app and the phone each part is a button, with the mark in the button's words (`[● Lymbix-AI: On]`). It cannot be identical to Claude Code's own bubble: a plugin can make only two kinds of clickable thing there, the extension's standard button (fixed border, one colour) and a text link. The bubble is built from a filled box with a text link inside, so its corners are slightly rounded instead of fully round and its words are underlined in the link colour.
 
 A press on the first part opens the row (what `/routing` does). A press on the second opens the live board (what `/routing live` does). A press is heard at once, also while Claude is working.
 
@@ -157,24 +159,24 @@ The parts read like this:
 
 | What you see | What it means |
 |---|---|
-| `(● Auto model: On)  (○ 17 agents)` | Routing is on, and 17 agents were started in this chat (`1 agent`, `0 agents`). While the chat's records are still being read, the second part reads `agents`. |
-| `(● Auto model: On)  (◐ 2 agents working)` | Two agents are working now (`1 agent working` for one). |
-| `(○ Auto model: Off)` | Routing is off in this folder, and the mark is grey. There is no second part. |
+| `(● Lymbix-AI: On)  (○ 17 agents)` | Routing is on, and the router chose a model for 17 agents in this chat (`1 agent`, `0 agents`; a call that was refused and sent again counts once). While the chat's records are still being read, the second part reads `agents`. |
+| `(● Lymbix-AI: On)  (◐ 2 agents working)` | Two agents are working now (`1 agent working` for one). |
+| `(○ Lymbix-AI: Off)` | Routing is off in this folder, and the mark is grey. There is no second part. |
 
-The figure after the parts (`est. +$0.42 ▲`) is the estimate so far and the way it last moved. It is left out until an agent has one.
+The words in the first part are the name in the rules (`band.name`, "Lymbix-AI"), then `On` or `Off`. The figure after the parts is the benefit so far as a percent first (`34% saved`, or `under 1% saved`) and the way it last moved; the money goes beside it in the open row (`est. $184.77`, with `est.` once). Where the agents were given a stronger model than the chat's own, it reads `est. $1.19 more`, in plain colour and with no arrow, and says `stronger model for 2 harder tasks` beside it: a choice for quality, not a fault. At exactly zero, or before an agent has an estimate, it reads `models picked for N agents`.
 
 **Two lines, and why.** Claude Code draws anything that can be clicked inside its own box, under a line `From the lymbix-ai plugin`, so this form is two lines tall. A status line is one line but plain text: it cannot be clicked. It was also seen that a slash command typed while Claude is working is held by Claude Code and runs only when the turn ends. The clickable parts are why the default is two lines. `{"band": {"show": "line"}}` in a rules file gives the one text line back, as in 0.12.0:
 
 ```
-lymbix-ai plugin  ● Auto model: On · est. +$0.31 ▲ · /routing
+lymbix-ai plugin  ● Auto model: On · 34% saved ▲ · /routing
 ```
 
 | In the `"line"` form | What it means |
 |---|---|
 | `● Auto model: On · agents only · /routing` | Routing is on. No figure yet. |
 | `● Auto model: On · models picked for 9 agents · /routing` | Models were picked for 9 agents, and none has an estimate yet (`model picked for 1 agent` for one). |
-| `● Auto model: On · est. +$0.42 ▲ · /routing` | The estimate so far, and which way it last moved. |
-| `● Auto model: On · 2 agents working · est. +$0.42 ▲ · /routing` | Two agents are working now (`1 agent working` for one). |
+| `● Auto model: On · 34% saved ▲ · /routing` | The saving so far as a percent, and which way it last moved. |
+| `● Auto model: On · 2 agents working · 34% saved ▲ · /routing` | Two agents are working now (`1 agent working` for one). |
 | `○ Auto model: Off · /routing` | Routing is off in this folder. |
 
 **A mark moves.** It is a heartbeat: it shows that Lymbix is live. In the small row, exactly one mark moves at a time: the dot on the first part breathes while routing is on and no agent works, and the circle on the agents part turns while agents work. In the `"line"` form the one dot does both. A breathing dot (`●` `◉` `○` `◉`, a step every 0.7 seconds) means routing is on and ready. A turning circle (`◐` `◓` `◑` `◒`, a step every 0.3 seconds) means agents are working. A still `○` means routing is off.
@@ -185,34 +187,55 @@ Press the first button, or type `/routing`, and the row opens with the switch, t
 
 ```
 From the lymbix-ai plugin
-Lymbix: [ On (agents only) ▾ ]   est. +$0.31 ▲   [ What is this? ]   [ Live ]   GitHub   [ Close ]
+Lymbix-AI: [ On (agents only) ▾ ]   34% saved ▲  est. $184.77   [ What is this? ]   [ Live ]   GitHub   [ Close ]
 ```
 
 `Close`, or `/routing close`, shuts it back to the two parts. A row with controls always sits in a box under Claude Code's own line `From the lymbix-ai plugin`. `{"band": {"show": "always"}}` in a rules file keeps the row open all the time.
 
-- **The picker** has two choices, `On (agents only)` and `Off`. `Off` switches routing off in this folder, and `On` switches it back. The first line is Claude Code's own. The word in front of the picker is `band.name` in the rules.
-- **`What is this?`** opens three lines under the row, and `Hide` closes them:
+- **The picker** has two choices, `On (agents only)` and `Off`. `Off` switches routing off in this folder, and `On` switches it back. The first line is Claude Code's own. The word in front of the picker is `band.name` in the rules (`Lymbix-AI`).
+- **`What is this?`** opens five short parts under the row (three while routing is off), and `Hide` closes them. Each has a label, a text and an `icon` name (`spark`, `shield`, `flask`, `lock`, `figures`, `pause`; the module picks the picture, `""` when there is none), in the rules (`band.about_on`, `band.about_off`; `{name}` is the name and `{on}` the picker's On choice). `routing --json` carries them as `about`; `explain` is the same content as plain lines:
 
   ```
-  Lymbix picks the model for agents only: the side tasks Claude starts (subagents).
-  Your main chat is not changed. Its model is the one you pick (model picker or /model).
-  Savings shown are estimates at API list prices. They are not your bill.
+  What you get: Each side task (agent) gets a model that fits: a lighter one for routine work, the stronger one for harder or risky work. That costs less at list prices and should make a plan go further.
+  Safe: Your main chat is never changed. Switch Lymbix-AI off in the list at any time.
+  Tested: Its rule (start light, move up on failure) solved the same 20 of 21 real bug fixes for 13% less than always using the stronger model. SWE-bench Verified (Princeton, OpenAI). A small pilot.
+  Private: No tracking. Nothing about your work is sent to Lymbix-AI.
+  Numbers: Savings are estimates at list prices, shown in your currency. They are not your bill. Totals for today and the month count this folder's chats since the day shown.
   ```
 
-- **`Live`** opens the board of this chat's agents under the row, and `Hide live` closes it:
+  The figures in `Tested` are the published benchmark's (see `bench/results/REPORT.md`: 20 of 21 for $4.01 against $4.62). A rules file whose `band.about_on` or `band.about_off` is not a list of label and text is passed over, and the shipped words stand.
+
+- **`Live`** opens the board of this chat under the row, and `Hide live` closes it. At the top is a summary of what the plugin did, under it the few agents that matter:
 
   ```
-  Live · this chat · main chat on Opus 5.5 (your pick)   ▁▆█
-  ● Write the tests            Sonnet 5.5 · medium     132,000   est. +$0.10
-  ✓ Find the login code        Sonnet 5.5 · medium     376,000   est. +$0.21
-  Total · 2 agents, 1 working 2 with an estimate      508,000   est. +$0.31 ▲
-  est. = the same tokens on your main chat's model, at list prices. Not your bill.
+  Live · this chat · your chat runs on Opus 5.5
+  33% saved ▲            4 agents · 1 working          1 kept strong
+  est. $6.00             got a fitting model           harder or risky work on Opus 5.5
+  Cost   ███████████████████░░░░░░░░░   est. $12.00 instead of $18.00 on Opus 5.5
+  Work   █████████████████████▒▒▒▒▒▒▒   Sonnet 5.5 · 3 routine   Opus 5.5 · 1 harder
+  Not in the figures: 1 ran on the model you set · 1 did not start · 1 has no estimate yet
+  ● Write the tests            Sonnet 5.5              working
+  ✓ Find the login code        Sonnet 5.5                 done
+  +1 earlier (in the totals)
+  Today est. $7.80 · Since 2 Dec est. $53.61 (this folder)
+  Estimates: the same work on your chat's model, at list prices. Not your bill.
   ```
 
-  `●` is working, `✓` is done. The total goes up, in green, while an agent runs on a cheaper model than the reply that started it, and down, in red, while one runs on a dearer model.
+  The words are plain on purpose: the benefit as a percent first and money second, `est.` once per figure, and no words that read like faults.
+
+  - **The first tile** is the estimated saving so far: the agents' tokens on the models they ran on, against the same tokens on the model of the reply that started each. Above zero it reads the saving as a whole percent of what the same work costs on your chat's model (`34% saved`, `under 1% saved`), with the money under it (`est. $17.00`). At zero it reads `same cost`, `as on your chat's model`. Where the agents were given a stronger model than the chat's own, it reads `est. $110.00 more`, with `stronger model for 2 harder tasks` under it, in plain colour and with no arrow. Before any agent has an estimate it reads `no estimate`. The arrow shows which way it last moved.
+  - **The second tile** is the number of agents that got a fitting model, and how many of them work now.
+  - **The third tile** is how many of those agents ran on the strongest model of the router's own ladder (its last rung), as `27 kept strong` with the model beside it (`harder or risky work on Opus 5.5`), or `all routine` when none needed it. The reading of the ladder is in the rules, not in the code.
+  - **The cost bar** compares the estimated cost of the agents (the filled part) with the estimated cost of the same tokens on your main chat's model (the whole bar). When the choices cost more than that, the whole bar is the cost, and the part beyond the baseline is marked in red. It is there once some agent has an estimate.
+  - **The work bar** (titled `Work`; the cost bar is titled `Cost`) shows how many agents ran on each model, one colour for each model family, at most four groups and the rest as `other`. Each name says what kind of work the model got: the strongest model of the router's ladder reads `Opus 5.5 · 27 harder`, every other `Sonnet 5.5 · 17 routine`.
+  - **The last line** says what the figures leave out: agents that ran on the model you set, agents whose call did not start, and agents with no estimate yet (`Not in the figures: 1 ran on the model you set · 2 did not start · 3 have no estimate yet`). It is empty when nothing is left out.
+  - **The columns** are title, model and status (`working`, `done`, `starting`, `stopped`). The row's mark is drawn as a small picture chosen from `state`, a field of each row that is never shown as words; `status_tone` is `good` while an agent starts or works. The estimated saving of each agent is no longer a column: it stays in each row as `saved` (`+$0.10`, `$0.12 more`, `same cost`, `no estimate`) and in `live --json`. Put `{"key": "saved", "width": 13, "align": "end"}` or `{"key": "tokens", "width": 10, "align": "end", "min_columns": 79}` into `live.columns` of your own rules to show them again; `live` in a shell prints whatever columns the rules name.
+  - **The totals line** (`board.totals`), under the list: `Today est. $7.80 · This month est. $53.61 (this folder)`. It counts the chats of this folder since the router first wrote its ledger, `.claude/model-router-ledger.json` (rule `live.ledger`; kept out of git like the live cache; safe to delete, the totals then start again). Each time the board is read, the open chat's own entry is replaced there: every agent with an estimate is counted on the local day its call started, so a chat counts once however often the board runs; days older than `live.ledger_days` (62) are dropped. When the ledger began inside this month, on a day that is not the first, the month reads `Since 2 Dec est. $53.61` so it does not claim a whole month. A sum below zero reads `est. $1.19 more`. If the ledger cannot be read or written the board goes on without it, and `numbers.periods` in `live --json` holds the sums in US dollars (`today`, `month`, `since`). Nothing is sent anywhere.
+  - **The list** holds the routed agents only, working first and then the newest, three at most. `●` is working, `✓` is done. The earlier ones are in the summary and in `live --json`.
+  - **An agent counts once.** In auto mode a call that the hook changes is refused once and sent again by Claude with the values the hook printed. The router reads the two log rows as one agent, with the record of the call that ran (`live.resend_seconds`, 600 s). A refused call that was never sent again still reads `did not start`.
 - **From the keyboard:** `/routing`, `/routing off`, `/routing on`, `/routing help`, `/routing live`, `/routing close`. **From a shell:** `python3 scripts/router.py routing off`, `routing --explain`, `live`.
 
-**What an estimate is.** The agent's own tokens, priced on the model of the reply that started it, minus what they cost on the model that ran, at the list prices in `prices`. It is not a bill and not plan allowance, and it is never "tokens saved": the model changes the price of tokens, not their number.
+**What an estimate is.** The agent's own tokens, priced on the model of the reply that started it, minus what they cost on the model that ran, at the list prices in `prices`. It is not a bill and not plan allowance, and it is never "tokens saved" (the percent is the saving divided by what the same work costs on your chat's model): the model changes the price of tokens, not their number.
 
 - An agent gets an estimate only when it has a reply on record, both models have a price, the reply that started it was found, and its type is in `live.count_types` (by default `general-purpose`, the type known to run on the chat's model when nothing routes it). Anything else reads `no estimate` and stays out of the total.
 - No estimate either where the router's choice is not what decided the model: when agents have a default model of their own on the machine (`CLAUDE_CODE_SUBAGENT_MODEL`), or a setting makes them ignore the model they are given (`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`). The chat's model would be the wrong thing to compare with. `report` leaves such agents out of the router's own part as well.
@@ -224,7 +247,7 @@ Lymbix: [ On (agents only) ▾ ]   est. +$0.31 ▲   [ What is this? ]   [ Live 
 
 - **What off means.** The hook leaves every subagent alone, so each runs on the session's own model and effort, as it would without the router. Scoring from the command line still works.
 - **Whose switch it is.** Yours alone, in this folder: one field in `.claude/model-router.local.json`, which git is told to ignore on your machine. The project's shared `.claude/model-router.json` is never changed, so one person's switch does not reach a team. Switching back on removes the field, and the file with it when nothing else is in it.
-- **Rules for the row.** `band.show` is `compact` by default (two small parts: one opens the row, one opens the live board); `line` is one text line that cannot be clicked (the row on `/routing`); `always` keeps the row open, `when_off` shows the row only while routing is off here, and `never` hides it. A missing or wrong value means `compact`. `{"band": {"ticker": false}}` hides the figure, and `{"band": {"pulse": false}}` stops all motion of the small row. The `live` section holds the board's numbers: rows shown, how often it asks again while an agent works (`tick_seconds`), the step of the turning circle (`pulse_ms`, 300) and of the breathing dot (`idle_pulse_ms`, 700), which agent types get an estimate.
+- **Rules for the row.** `band.show` is `compact` by default (two small parts: one opens the row, one opens the live board); `line` is one text line that cannot be clicked (the row on `/routing`); `always` keeps the row open, `when_off` shows the row only while routing is off here, and `never` hides it. A missing or wrong value means `compact`. `{"band": {"ticker": false}}` hides the figure, and `{"band": {"pulse": false}}` stops all motion of the small row. The `live` section holds the board's numbers: rows shown (`max_rows`, 3), how long a refused call may wait for its re-send to count as one agent (`resend_seconds`, 600), the width of the two bars in cells (`bar_cells`, 28), the colour number of each model family in the model bar (`shades`: haiku 1, sonnet 2, opus 3, any other 4), how often it asks again while an agent works (`tick_seconds`), the step of the turning circle (`pulse_ms`, 300) and of the breathing dot (`idle_pulse_ms`, 700), which agent types get an estimate.
 - **What it costs.** The board asks only when something happens (a session starts, an agent starts or returns, a turn ends), and every 3 seconds while an agent is working and the board is open or agents are working and the small row is turning. One ask is one local Python start. No model is called and nothing is sent.
 - **What the row is.** Five files in `hooks/` (`band.tsx` is the entry). They draw and they ask; every word and every figure comes from `router.py routing` and `router.py live`, so the row, the command line and the hook cannot disagree. Claude Code draws such a row in the terminal, the VS Code extension, the desktop app and the mobile app.
 - **Which Claude Code.** One that loads a plugin's hooks module (checked on 2.1.332). An older one ignores the files and routes as before (checked on 2.1.100); there, use `routing` and `live` from a shell.
@@ -262,6 +285,10 @@ The plugin does not switch this on by itself. Claude Code keeps automatic update
 </details>
 
 To route a task by hand, ask Claude to "route this task" or type `/lymbix-ai:route-task <file | owner/repo#123 | "prompt">`.
+
+## What you get, in numbers
+
+The key metric (cost per solved task on SWE-bench Verified), eight plain numbers a non-technical person can read, and how each one is made: **[KPIs and metrics](https://islamkmansoori.github.io/Lymbix.Ai/kpis.html)**. The page shows money in your own currency.
 
 ## What the benchmark found
 
@@ -383,7 +410,7 @@ python3 scripts/router.py status                               # one screen: is 
 python3 scripts/router.py routing                              # is automatic routing on in this folder?
 python3 scripts/router.py routing off                          # switch it off here, for you alone (routing on: back on)
 python3 scripts/router.py routing --explain                    # what the router does, in three lines
-python3 scripts/router.py live                                 # this chat's agents: model, tokens, estimated saving
+python3 scripts/router.py live                                 # this chat: estimated cost and saving, models chosen, the few agents that matter
 python3 scripts/router.py share                                # put a copy into this project: the whole team is routed, nothing to install
 python3 scripts/router.py link                                 # every project, and your other AI tools: the plan, writes nothing
 python3 scripts/router.py link --apply                         # do it (--tools claude,codex for some; --experimental for the untried Codex hook)
@@ -415,6 +442,10 @@ You do not have to. To change a rule, write only that rule into `.claude/model-r
 
 A key you set replaces the default; inside a section only the fields you name change. Rules for every project on the machine go in `~/.model-effort-router/model-router.json` (after `link`), and a project's file is laid over them. Rules of your own for one project, which the team should not get, go in `.claude/model-router.local.json`: it is laid over the project's file and kept out of git (the switch writes its one field there). `init` writes a full copy if you would rather edit one. Everything is there: the ladder (add `["haiku", "low"]` at the bottom or end with `["opus", "max"]`), the thresholds, size and criteria patterns, signals, labels, critical and risk **paths** (globs such as `src/billing/*`), denial words, the assessor, the hook (`enabled`, `skip_agent_types`, `respect_explicit`, `assess`, `runs_log`), the retry limit, the readiness words, the failure-cause patterns, the budget, the mechanical rung and the model prices.
 
+### Currency
+
+Money is shown in your own currency. By default (`currency.code` is `auto`) the router reads the region of this machine, once per run, with no program started and nothing written (macOS region setting, then `LC_ALL`, `LC_MONETARY`, `LANG`, Python's locale, the Windows locale), and uses that country's currency; a plain US region is weak, so when the machine's time zone names another country in the table, that country wins (an explicit macOS region override always wins). An unknown country gives US dollars. Nothing is fetched and nothing is sent: the 35 rates ship with the router, dated (`currency.as_of`) and approximate, and the screen says when they are older than `stale_days`. `router.py currency` shows what is in use, `router.py currency AED` (or `auto`) saves your choice in `~/.model-effort-router/model-router.json`, and the row has a list for it: open the row, press "What is this?", and `Currency:` is the last line. To use your own rate or add a currency, set `currency.rates.<CODE>` in your rules file (one rate at a time; the table stays). Only the display changes: the numbers behind it (`*_usd`, `--json`), model prices, budget limits, `report` and `share` stay US dollars.
+
 ## Learn from your own outcomes
 
 `record` adds one row per finished task to `docs/model-router-log.md`: score, signals, what was chosen, what actually ran, first-try pass, worker retries, other failures, review findings, rework. `summary` groups them and suggests changes, for example *raise 'user interface' (now 1): its tasks had trouble 4/6 times against 25% overall*, or *sonnet/medium went cleanly on all 7 tasks: try sending more to it*. Change the rules after 10 to 20 tasks, not before.
@@ -423,6 +454,9 @@ A key you set replaces the default; inside a section only the fields you name ch
 
 **Which Claude model should a subagent use?**
 On our benchmark of real bug fixes: start on Sonnet (medium effort) and switch to Opus (high effort) if it fails. Sonnet medium solved 14 of 21 tasks at about $0.08 a run; Opus high solved 20 of 21 at about $0.22 a run; starting on Sonnet and jumping to Opus on failure solved 20 for 13% less than always using Opus. Mark tasks that touch money, security, stored data or your system's critical part, and the router starts those on Opus directly.
+
+**Can the figures be in my own currency (rupees, dirhams, euros)?**
+Yes: the router picks it from your machine's region by itself, `router.py currency AED` changes it, and the numbers behind stay US dollars; see Currency above.
 
 **How do I set the model and effort of a Claude Code subagent?**
 Per call, with the Agent tool's `model` and `effort` parameters; per subagent, with `model:` and `effort:` in its frontmatter; for a session, `claude --model opus --effort high`. This plugin's hook fills the Agent tool's parameters for you.
@@ -487,7 +521,7 @@ Yes: add `["haiku", "low"]` to the bottom of the ladder. The assessor uses Haiku
 - The guided level (Codex, Antigravity, the shared skill) is advice: the tool's agent may not follow it, and the saving is not measured.
 - In Claude Code's auto mode, a call the hook changes is refused once and sent again: one extra round trip for each routed subagent (seen on 28 Nov 2026).
 - The row above the prompt box uses the part of Claude Code's plugin interface that Claude Code calls early access: it may change between releases, and the row may then be missing until an update. Routing does not depend on it.
-- How the row and the board were checked (macOS, Claude Code 2.1.332, 1 Dec 2026): 57 tests draw them, press and pick through Claude Code's own plugin test kit on the terminal, desktop, VS Code and mobile surfaces. In a real session without a window, the row was asked for the way the VS Code extension asks for it: it showed the two bubbles with the green breathing dot, then the green turning circle with `1 agent working`; a press on the words of the agents bubble, sent while the turn was running, opened the live board with the working agent on it; `Close` brought the two bubbles back. On a screen, only the one-line form of 0.12.0 was seen, in the Claude Code extension. The bubbles, the opened row and the board have not been looked at on any screen: the look of the bubbles was worked out from the extension's own style rules, so their exact spacing, the board's columns in a proportional font and the colors are unchecked.
+- How the row and the board were checked (macOS, Claude Code 2.1.332, 2 Dec 2026): 97 tests draw them, press and pick through Claude Code's own plugin test kit on the terminal, desktop, VS Code and mobile surfaces. In a real session without a window, the row was asked for the way the VS Code extension asks for it: it showed the two bubbles with the green breathing dot, then the green turning circle with `1 agent working`; a press on the words of the agents bubble, sent while the turn was running, opened the live board with the working agent on it; `Close` brought the two bubbles back. On a screen, only the one-line form of 0.12.0 was seen, in the Claude Code extension. The bubbles, the opened row and the board (with its summary: tiles and bars) have not been looked at on any screen: the look of the bubbles was worked out from the extension's own style rules, so their exact spacing, the board's columns in a proportional font and the colors are unchecked.
 - In the VS Code extension the picker can keep showing a pick the router refused (for example when the switch file cannot be written). The toast and `/routing` say what is true.
 - The board's figures are estimates at API list prices and say so (`est.`). What a subscription plan counts for each model is not published; the figures are a yardstick, not a statement about your allowance.
 - While routing is off, the rules file `link` wrote still tells Claude that a hook chooses the model. Claude then names no model, and each subagent runs on the session's own.

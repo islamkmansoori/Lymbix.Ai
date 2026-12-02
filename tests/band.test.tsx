@@ -5,6 +5,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { MARK, icon } from '../hooks/art'
+
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 const HOME = 'https://github.com/islamkmansoori/Lymbix.Ai'
 const CHOICES = [
@@ -51,7 +53,7 @@ const TYPED = { origin: { kind: 'composer' }, presentation: { isFullscreen: fals
 const TURN_END = { answer: 'done', durationMs: 1, isAborted: false, turnId: 'T1', reason: 'answer' } as const
 
 // The figure the router puts in the row, or none.
-type Figure = { text: string; tone: string; arrow: string; arrow_tone: string; estimate?: boolean } | null
+type Figure = { text: string; tone: string; arrow: string; arrow_tone: string; estimate?: boolean; detail?: string } | null
 
 // Whether anything of the row is in a drawing: its buttons, its picker, its link or its words.
 const hasRow = async (ui: { find: (query: { type: string; text?: RegExp }) => Promise<unknown> }) => {
@@ -73,6 +75,24 @@ const ran = (exitCode: number, stdout: string) => ({
   isStderrTruncated: false,
 })
 
+const CURRENCY_CHOICES = [
+  { value: 'auto', label: 'Automatic (₹ INR)' },
+  { value: 'USD', label: 'US dollar ($)' },
+  { value: 'AED', label: 'UAE dirham (AED)' },
+]
+// The currency block as the router sends it.
+const currencyBlock = (value: string, shown: string) => ({
+  value,
+  shown,
+  symbol: shown === 'USD' ? '$' : shown === 'INR' ? '₹' : shown,
+  rate: shown === 'USD' ? 1 : 92.5,
+  as_of: '2026-12-01',
+  detected: value === 'auto' ? 'INR' : '',
+  stale: false,
+  note: `US$1 = ${shown === 'USD' ? '$1' : `${shown} 92.50`} · ECB rates, 1 Dec 2026`,
+  choices: CURRENCY_CHOICES,
+})
+
 // Stands for the engine and for the router: answers every call the module makes, and remembers them.
 // `first` lays fields over the router's answer to `routing`, for the states that differ from the usual one.
 const engine = (on: On, first: Record<string, unknown> = {}) => {
@@ -90,6 +110,7 @@ const engine = (on: On, first: Record<string, unknown> = {}) => {
     said: '',
     problem: '',
     figure: null as Figure,
+    currency: null as null | { value: string; shown: string }, // the currency block (none: left out)
     chips: null as unknown, // the small row's buttons and marks, as the board sends them (none: left out)
   }
   const clock = mock.clock(on) // moves only when a test moves it, so no timer of the module runs unasked
@@ -125,6 +146,7 @@ const engine = (on: On, first: Record<string, unknown> = {}) => {
       usage: USAGE,
     },
     explain: world.isOn ? EXPLAIN_ON : EXPLAIN_OFF,
+    ...(world.currency === null ? {} : { currency: currencyBlock(world.currency.value, world.currency.shown) }),
     line: world.isOn ? '● Auto model: On · agents only · /routing' : '○ Auto model: Off · /routing',
     said: world.said,
     timing: { after_start_ms: 1500 },
@@ -215,6 +237,32 @@ const engine = (on: On, first: Record<string, unknown> = {}) => {
       }
     }
 
+    if (args[0] === 'currency') {
+      const code = args[1] ?? ''
+      const known = CURRENCY_CHOICES.some(one => one.value === code)
+
+      if (known && world.currency !== null) {
+        const shown = code === 'auto' ? 'INR' : code
+
+        world.currency = { value: code, shown }
+        world.said = `Figures are shown in ${shown}.`
+      } else {
+        world.problem = `Unknown currency ${args[1]}.`
+      }
+
+      return {
+        value: ran(
+          world.problem === '' ? 0 : 1,
+          JSON.stringify({
+            ok: world.problem === '',
+            said: world.said,
+            problem: world.problem,
+            currency: currencyBlock(world.currency?.value ?? 'auto', world.currency?.shown ?? 'INR'),
+          }),
+        ),
+      }
+    }
+
     if (isJson) {
       return { value: ran(world.problem === '' ? 0 : 1, JSON.stringify(args[0] === 'live' ? live() : routing())) }
     }
@@ -258,7 +306,7 @@ test('on, with no helper yet: a picker, two buttons and a link; a phone gets wor
 
     expect([help?.text, help?.props.plain, help?.props.dimColor], surface).toEqual(['What is this?', true, true])
     expect([live?.text, live?.props.plain, live?.props.dimColor], surface).toEqual(['Live', true, true])
-    expect((await ui.find({ type: 'Link' }))?.props, surface).toEqual({ href: HOME, label: 'GitHub' })
+    expect(await ui.find({ type: 'Link' }), surface).toBeUndefined() // the link is on the explainer's last line
     expect(await ui.find({ type: 'Text', text: /est\.|models picked for|last:/ }), surface).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: EXPLAIN_ON[0] }), surface).toBeUndefined()
 
@@ -528,7 +576,10 @@ test('where an older copy routes, the row gives the reason and no picker, and st
       expect(await ui.find({ type: 'Button', key: 'flip' }), surface).toBeUndefined()
       expect((await ui.find({ type: 'Button', key: 'help' }))?.text, surface).toBe('What is this?')
       expect((await ui.find({ type: 'Button', key: 'live' }))?.text, surface).toBe('Live')
+      expect(await ui.find({ type: 'Link' }), surface).toBeUndefined()
+      await ui.press({ key: 'help' })
       expect((await ui.find({ type: 'Link' }))?.props.href, surface).toBe(HOME)
+      await ui.press({ key: 'help' })
       await ui.unmount()
     }
   }
@@ -982,4 +1033,418 @@ test('compact on VS Code: words with markdown characters are escaped in the link
   await clock.settle()
   expect(calls.length).toBe(before + 1)
   await ui.unmount()
+})
+
+for (const band of ['always', 'compact', 'line']) {
+  test(`currency (${band}): the picker is the last line of the explainer only; nowhere else, and not on a phone`, async ($, on) => {
+    const { calls, world, clock } = engine(on, { band })
+
+    world.currency = { value: 'auto', shown: 'INR' }
+    await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+    await clock.settle()
+
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...BAND, surface })
+
+      expect(await ui.find({ type: 'Select', key: 'currency' }), `${band} ${surface}`).toBeUndefined() // nothing open
+
+      if (band === 'always') {
+        await ui.press({ key: 'live' }) // the board open: still none
+        expect(await ui.find({ type: 'Select', key: 'currency' }), surface).toBeUndefined()
+        await ui.press({ key: 'live' })
+        await ui.press({ key: 'help' })
+
+        const picker = await ui.find({ type: 'Select', key: 'currency' })
+
+        if (surface === 'mobile') {
+          expect(picker, surface).toBeUndefined()
+        } else {
+          expect([picker?.props.label, picker?.props.value], surface).toEqual(['Currency:', 'auto'])
+          expect(picker?.props.options, surface).toEqual(CURRENCY_CHOICES)
+          expect(await ui.find({ type: 'Text', text: 'US$1 = INR 92.50 · ECB rates, 1 Dec 2026' }), surface).toBeDefined()
+          expect(await ui.find({ type: 'Text', text: EXPLAIN_ON[0] }), surface).toBeDefined()
+        }
+
+        await ui.press({ key: 'help' })
+        expect(await ui.find({ type: 'Select', key: 'currency' }), surface).toBeUndefined()
+      }
+
+      await ui.unmount()
+    }
+
+    expect(calls.filter(c => c[0] === 'currency').length).toBe(0) // drawing asks nothing
+  })
+}
+
+test('currency: a pick runs `currency <value> --json`, toasts the router\'s words and draws the new value; the current value asks nothing', async ($, on) => {
+  const { calls, toasts, world, clock } = engine(on, { band: 'always' })
+
+  world.currency = { value: 'auto', shown: 'INR' }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'help' })
+  await ui.select({ key: 'currency', value: 'auto' }) // the one it shows
+  await ui.select({ key: 'currency', value: 'XXX' }) // never offered
+  expect(calls.filter(c => c[0] === 'currency')).toEqual([])
+
+  await ui.select({ key: 'currency', value: 'AED' })
+  await clock.settle()
+  expect(calls.filter(c => c[0] === 'currency')).toEqual([['currency', 'AED', '--json']])
+  expect(toasts).toEqual(['Figures are shown in AED.'])
+  expect((await ui.find({ type: 'Select', key: 'currency' }))?.props.value).toBe('AED')
+  expect(await ui.find({ type: 'Text', text: 'US$1 = AED 92.50 · ECB rates, 1 Dec 2026' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('currency: an answer with none draws no picker, and a malformed block is dropped with the rest kept', async ($, on) => {
+  const none = engine(on, { band: 'always' })
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  let ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'help' })
+  expect(await ui.find({ type: 'Select', key: 'currency' })).toBeUndefined()
+  expect((await ui.find({ type: 'Select', key: 'routing' }))?.props.value).toBe('on')
+  await ui.unmount()
+  expect(none.calls.length).toBe(1)
+})
+
+test('currency: a malformed block is dropped', async ($, on) => {
+  engine(on, { band: 'always', currency: { value: 'AED', choices: 'many' } })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'help' })
+  expect(await ui.find({ type: 'Select', key: 'currency' })).toBeUndefined()
+  expect((await ui.find({ type: 'Select', key: 'routing' }))?.props.value).toBe('on')
+  expect(await ui.find({ type: 'Button', key: 'help' })).toBeDefined()
+  await ui.unmount()
+})
+
+// ---- the benefit-first words: `detail` of the figure, `about` of the explainer, the link on the last line ----
+
+const DETAIL_GOOD = { text: '34% saved', tone: 'good', arrow: '▲', arrow_tone: 'good', detail: 'est. ₹17,091.50', estimate: true }
+const DETAIL_MORE = { text: 'est. ₹110.00 more', tone: 'plain', arrow: '', arrow_tone: 'plain', detail: 'stronger model for 2 harder tasks', estimate: true }
+const ABOUT = [
+  { label: 'Safe', text: 'Your main chat is never changed. Switch Lymbix off in the list at any time.' },
+  { label: 'Saves', text: 'Agents get a model that fits the task.' },
+  { label: '', text: 'Savings shown are estimates, not your bill.' },
+]
+
+// What the row's main line holds, in the order drawn: the switch, the figure, the two buttons, Close, and any link.
+const mainLine = async (ui: {
+  findAll: (q: { type?: string }) => Promise<{ type: string; props: Record<string, any> }[]>
+}) =>
+  (await ui.findAll({}))
+    .map(one =>
+      one.type === 'Select' ? 'select' : one.type === 'Link' ? 'link' : one.type === 'Button' ? `button:${one.props.key ?? ''}` : '',
+    )
+    .filter(one => one !== '')
+
+for (const form of ['small row (compact, closed)', 'open row']) {
+  test(`figure with a detail, ${form}: the words in their tone, bold where good, the arrow, then the detail dim`, async ($, on) => {
+    const { world, endTurn } = engine(on, { band: form === 'open row' ? 'always' : 'compact', chips: CHIPS_IDLE })
+
+    world.chips = CHIPS_IDLE
+    await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...BAND, surface })
+
+      for (const [figure, color, isBold] of [
+        [DETAIL_GOOD, 'success', true],
+        [DETAIL_MORE, 'inactive', false],
+      ] as const) {
+        world.figure = figure
+        await endTurn($)
+
+        const shown = await ui.find({ type: 'Text', text: figure.text })
+        const detail = await ui.find({ type: 'Text', text: figure.detail })
+
+        expect([shown?.props.color, shown?.props.bold === true], `${surface} ${figure.text}`).toEqual([color, isBold])
+        expect([detail?.props.dimColor, detail?.props.color], `${surface} ${figure.detail}`).toEqual([true, undefined])
+      }
+
+      world.figure = { ...DETAIL_GOOD, detail: '' } // an empty detail draws nothing
+      await endTurn($)
+      expect(await ui.find({ type: 'Text', text: '34% saved' }), surface).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /17,091/ }), surface).toBeUndefined()
+      world.figure = null
+      await endTurn($)
+      await ui.unmount()
+    }
+  })
+}
+
+test('figure without a detail is drawn as before: the words, the arrow, nothing after it', async ($, on) => {
+  const { world, endTurn } = engine(on)
+
+  world.figure = { text: 'est. +$0.31', tone: 'good', arrow: '▲', arrow_tone: 'good' }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await endTurn($)
+    expect((await ui.find({ type: 'Text', text: 'est. +$0.31' }))?.props.color, surface).toBe('success')
+    expect((await ui.find({ type: 'Text', text: '▲' }))?.props.color, surface).toBe('success')
+    expect((await ui.findAll({ type: 'Text', text: /^est\./ })).length, surface).toBe(1)
+    await ui.unmount()
+  }
+})
+
+test('a detail that is not a string is dropped and the figure stays', async ($, on) => {
+  const { world, endTurn } = engine(on)
+
+  world.figure = { text: 'est. +$0.31', tone: 'good', arrow: '▲', arrow_tone: 'good', detail: 7 } as never
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await endTurn($)
+  expect(await ui.find({ type: 'Text', text: 'est. +$0.31' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '7' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the open row\'s main line: the switch, the figure, What is this?, Live, Close; no link', async ($, on) => {
+  const { world, endTurn } = engine(on, { band: 'line' })
+
+  world.figure = DETAIL_GOOD
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run({ command: 'routing', args: '', ...TYPED }) // opens the row
+  await endTurn($)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const order = await mainLine(ui)
+
+    expect(order, surface).toEqual(
+      surface === 'mobile'
+        ? ['button:flip', 'button:help', 'button:live', 'button:close']
+        : ['select', 'button:help', 'button:live', 'button:close'],
+    )
+    expect(await ui.find({ type: 'Link' }), surface).toBeUndefined()
+
+    const text = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+
+    expect(text.indexOf('34% saved'), surface).toBeGreaterThan(-1)
+    expect(text.indexOf('est. ₹17,091.50'), surface).toBeGreaterThan(text.indexOf('34% saved'))
+    await ui.unmount()
+  }
+})
+
+test('the explainer draws `about` as labelled points; the label bold, the words normal; the link and the currency on the last line', async ($, on) => {
+  const { world, calls } = engine(on, { band: 'always', about: ABOUT, explain: EXPLAIN_ON })
+
+  world.currency = { value: 'auto', shown: 'INR' }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    expect(await ui.find({ type: 'Link' }), surface).toBeUndefined() // closed: no explainer, no link
+    await ui.press({ key: 'help' })
+
+    const label = await ui.find({ type: 'Text', text: /^Safe$/ })
+    const point = await ui.find({ type: 'Text', text: /^Safe Your main chat is never changed/ })
+    const plain = await ui.find({ type: 'Text', text: 'Savings shown are estimates, not your bill.' })
+
+    expect([label?.props.bold, label?.props.dimColor], surface).toEqual([true, undefined])
+    expect(point?.props.dimColor, surface).toBeUndefined()
+    expect([plain?.props.dimColor, plain?.props.bold], surface).toEqual([true, undefined])
+    expect(await ui.find({ type: 'Text', text: EXPLAIN_ON[0] }), surface).toBeUndefined() // `explain` is the fallback only
+    expect((await ui.find({ type: 'Link' }))?.props, surface).toEqual({ href: HOME, label: 'GitHub' })
+
+    const order = await mainLine(ui)
+
+    // the currency list comes before the link, on the last line
+    expect(order.slice(-2), surface).toEqual(surface === 'mobile' ? ['button:live', 'link'] : ['select', 'link'])
+    await ui.press({ key: 'help' })
+    expect(await ui.find({ type: 'Link' }), surface).toBeUndefined()
+    await ui.unmount()
+  }
+
+  expect(calls.length).toBe(1) // drawing asks nothing
+})
+
+test('the explainer: the link alone on the last line on a phone and without a currency', async ($, on) => {
+  const { world } = engine(on, { band: 'always', about: ABOUT })
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'help' })
+    expect(await ui.find({ type: 'Select', key: 'currency' }), `${surface} no currency`).toBeUndefined()
+    expect((await ui.findAll({ type: 'Link' })).length, surface).toBe(1)
+    await ui.press({ key: 'help' })
+    await ui.unmount()
+  }
+
+  world.currency = { value: 'auto', shown: 'INR' }
+  await $.command.run({ command: 'routing', args: '', ...TYPED })
+
+  const phone = await $.ui.mount({ ...BAND, surface: 'mobile' })
+
+  await phone.press({ key: 'help' })
+  expect(await phone.find({ type: 'Select', key: 'currency' })).toBeUndefined()
+  expect(await phone.find({ type: 'Text', text: /ECB rates/ })).toBeUndefined()
+  expect((await phone.find({ type: 'Link' }))?.props.href).toBe(HOME)
+  await phone.unmount()
+})
+
+test('without `about` the explainer falls back to the `explain` lines, dim, with the link last', async ($, on) => {
+  engine(on, { band: 'always' })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'help' })
+
+    for (const line of EXPLAIN_ON) {
+      expect((await ui.find({ type: 'Text', text: line }))?.props.dimColor, `${surface} ${line}`).toBe(true)
+    }
+
+    expect((await ui.find({ type: 'Link' }))?.props, surface).toEqual({ href: HOME, label: 'GitHub' })
+    await ui.press({ key: 'help' })
+    await ui.unmount()
+  }
+})
+
+for (const about of [[], [{ label: 'Safe' }], [{ label: 1, text: 'x' }], 'text', [null]]) {
+  test(`an empty or malformed \`about\` (${JSON.stringify(about)}) is dropped: the explainer falls back to \`explain\`, the rest is kept`, async ($, on) => {
+    engine(on, { band: 'always', about })
+    await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+    await ui.press({ key: 'help' })
+    expect((await ui.find({ type: 'Text', text: EXPLAIN_ON[0] }))?.props.dimColor, JSON.stringify(about)).toBe(true)
+    expect((await ui.find({ type: 'Select' }))?.props.value, JSON.stringify(about)).toBe('on')
+    expect((await ui.find({ type: 'Link' }))?.props.href, JSON.stringify(about)).toBe(HOME)
+    await ui.unmount()
+  })
+}
+
+// ---- pictures: the mark in the row, and an icon before an explainer point ----
+
+type Every = { findAll: (q: { type?: string }) => Promise<{ type: string; props: Record<string, any> }[]> }
+const firstOf = async (ui: Every) => (await ui.findAll({})).filter(one => ['Svg', 'Select', 'Button', 'Markdown'].includes(one.type))[0]
+
+test('the mark is the first thing of the closed small row and of the open row on a surface with pictures; the terminal has none', async ($, on) => {
+  const { world, clock } = engine(on, { band: 'compact', chips: CHIPS_IDLE })
+
+  world.chips = CHIPS_IDLE
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await clock.settle()
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const marks = async () => (await ui.findAll({ type: 'Svg' })).filter(one => one.props.source === MARK)
+
+    // closed
+    if (surface === 'terminal') {
+      expect(await marks(), surface).toEqual([])
+    } else {
+      const first = await firstOf(ui)
+
+      expect([first?.type, first?.props.source === MARK, first?.props.alt, first?.props.width, first?.props.height], surface).toEqual([
+        'Svg',
+        true,
+        'Lymbix',
+        16,
+        16,
+      ])
+    }
+
+    // open
+    await pressPart(ui, surface, 'open')
+    await clock.settle()
+
+    if (surface === 'terminal') {
+      expect(await marks(), surface).toEqual([])
+    } else {
+      const first = await firstOf(ui)
+
+      expect([first?.type, first?.props.source === MARK, first?.props.width, first?.props.height], surface).toEqual(['Svg', true, 16, 16])
+      expect((await marks()).length, surface).toBe(1)
+    }
+
+    await ui.press({ key: 'close' })
+    await ui.unmount()
+  }
+})
+
+test('with no answer from the router the row shows its trouble and no mark', async ($, on) => {
+  const { world } = engine(on, { band: 'always' })
+
+  world.hasPython = false
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await ui.find({ type: 'Svg' })).toBeUndefined()
+  expect((await ui.find({ type: 'Text' }))?.text).toBe(NO_PYTHON)
+  await ui.unmount()
+})
+
+test('an old router: the open row is drawn as before, the mark apart (and none on the terminal)', async ($, on) => {
+  engine(on, { band: 'always' })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    expect((await ui.findAll({ type: 'Svg' })).length, surface).toBe(surface === 'terminal' ? 0 : 1)
+    await ui.press({ key: 'help' })
+    expect((await ui.findAll({ type: 'Svg' })).length, surface).toBe(surface === 'terminal' ? 0 : 1) // no icons without `icon`
+    expect((await ui.find({ type: 'Text', text: EXPLAIN_ON[0] }))?.props.dimColor, surface).toBe(true)
+    await ui.press({ key: 'help' })
+    await ui.unmount()
+  }
+})
+
+test('an explainer icon comes before its point (14 by 14) on a surface with pictures; none on the terminal; a bad or unknown icon draws none', async ($, on) => {
+  const about = [
+    { label: 'Safe', text: 'Your main chat is never changed.', icon: 'shield' },
+    { label: 'Saves', text: 'Agents get a model that fits the task.', icon: 'spark' },
+    { label: 'Test', text: 'Estimates only.', icon: 'nothing' },
+    { label: 'Pause', text: 'Switch it off any time.', icon: 7 },
+    { label: '', text: 'Plain note.', icon: 'pause' },
+  ]
+
+  engine(on, { band: 'always', about })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'help' })
+
+    const pictures = (await ui.findAll({ type: 'Svg' })).filter(one => one.props.source !== MARK)
+
+    if (surface === 'terminal') {
+      expect(pictures, surface).toEqual([])
+    } else {
+      expect(pictures.map(one => [one.props.source, one.props.width, one.props.height]), surface).toEqual([
+        [icon('shield'), 14, 14],
+        [icon('spark'), 14, 14],
+        [icon('pause'), 14, 14],
+      ])
+    }
+
+    // the points themselves are drawn on every surface, the malformed icon only losing its picture
+    expect((await ui.find({ type: 'Text', text: /^Pause Switch it off/ }))?.text, surface).toBe('Pause Switch it off any time.')
+    expect((await ui.find({ type: 'Text', text: 'Plain note.' }))?.props.dimColor, surface).toBe(true)
+    await ui.press({ key: 'help' })
+    await ui.unmount()
+  }
 })

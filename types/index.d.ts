@@ -24,6 +24,28 @@ export type Words = {
   close?: string
 }
 
+// The currency the figures are shown in, as `routing --json` and `currency --json` send it. `value` is what the person
+// chose (`auto` or an ISO code), `shown` the code in use now, `symbol` how a figure starts, `rate` the units of it per
+// US dollar, `as_of` the date of the rates, `detected` the currency found for this machine while `value` is `auto`
+// (else empty), `stale` whether the rates are old, `note` the router's one line about the rate. The money strings of
+// the row and the board are already converted by the router; the module never converts or formats money.
+export type Currency = {
+  value: string
+  shown: string
+  symbol: string
+  rate: number
+  as_of: string
+  detected: string
+  stale: boolean
+  note: string
+  choices: Choice[]
+}
+
+// One point of the explainer: a short label (it may be empty) and the words after it.
+// `icon` names a small picture drawn before the point (`spark`, `shield`, `flask`, `lock`, `figures`, `pause`, or empty
+// for none); an older copy of the router sends none.
+export type About = { label: string; text: string; icon?: string }
+
 // What `routing --json` answers.
 export type Routing = {
   on: boolean
@@ -43,18 +65,31 @@ export type Routing = {
   flip: Choice
   words: Words
   explain: string[]
+  // The explainer as labelled points, drawn one line each; the same content as `explain`, which an older copy of the
+  // router sends alone (the module then draws `explain`).
+  about?: About[]
   // The row as one small status line, for while it is closed (`band` is `line`).
   line?: string
   // The row in its small form, for while it is closed (`band` is `compact`), before the board has answered.
   chips?: Chips
+  // The currency of the figures and its picker; an older copy of the router sends none.
+  currency?: Currency
   said: string
   timing: { after_start_ms: number }
   ok: boolean
   problem: string
 }
 
-// The figure in the row.
-export type Ticker = { text: string; tone: Tone; arrow: string; arrow_tone: Tone; estimate?: boolean }
+// The figure in the row. `detail` is a second, quieter piece of it, drawn dim after the arrow; an older copy of the
+// router sends none.
+export type Ticker = {
+  text: string
+  tone: Tone
+  arrow: string
+  arrow_tone: Tone
+  estimate?: boolean
+  detail?: string
+}
 
 // One column of the board. A column with `min_columns` is left out of a narrower row.
 export type Column = { key: string; width: number; align?: string; min_columns?: number }
@@ -70,7 +105,30 @@ export type Line = {
   tone: Tone
   arrow?: string
   arrow_tone?: Tone
+  // `state` (`starting`, `working`, `done` or `stopped`) picks the picture that replaces `mark`; it is never shown as
+  // words. `status` is the word of the `status` column and `status_tone` its colour. An older router sends none.
+  state?: string
+  status?: string
+  status_tone?: Tone
 }
+
+// The colour of a piece of a bar, as the router numbers it: 0 the neutral one (what was spent), 1 to 4 the models
+// (cheaper families first; the router decides which model gets which), 5 a saving, 6 a cost above the baseline.
+export type Piece = { cells: number; shade: number }
+
+// One item of a bar's key: its colour and its words (`Sonnet 5.5 · 34`).
+export type KeyItem = { shade: number; text: string }
+
+// A bar: its title, its pieces (the cells of all of them add up to the bar's width), the words beside it and its key.
+export type Bar = { title: string; pieces: Piece[]; text: string; key: KeyItem[] }
+
+// One tile of the dashboard's top row: a figure and what it is.
+export type Tile = { value: string; label: string; tone: Tone; arrow?: string; arrow_tone?: Tone }
+
+// The board's summary, in the little room it takes: three tiles, what the choices cost against what they would have
+// cost on the chat's own model (`cost`, null until some agent has an estimate), which models the agents got (`mix`,
+// null until some agent has one) and one line saying what is left out of the figures (`gap`, empty when nothing is).
+export type Dash = { tiles: Tile[]; cost: Bar | null; mix: Bar | null; gap: string }
 
 export type Board = {
   head: string
@@ -81,6 +139,11 @@ export type Board = {
   total: Line | null
   note: string
   empty: string
+  // One line of totals (for example today and this month), drawn after the list and before `note`.
+  totals?: string
+  // Where the router sends it, the board is drawn as this summary and the few agents in `rows`; a board without it
+  // (an older copy of the router) is drawn as before: all `rows` and the `total`.
+  dash?: Dash
 }
 
 // The part of `live --json` that is drawn. Its `numbers` block is never read here and is not kept.

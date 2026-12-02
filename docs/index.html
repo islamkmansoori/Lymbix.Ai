@@ -12,7 +12,8 @@
 <meta property="og:image" content="https://raw.githubusercontent.com/islamkmansoori/Lymbix.Ai/main/assets/social-preview.png">
 <meta property="og:url" content="https://islamkmansoori.github.io/Lymbix.Ai/">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="https://raw.githubusercontent.com/islamkmansoori/Lymbix.Ai/main/assets/icon.png">
+<link rel="icon" type="image/png" href="https://raw.githubusercontent.com/islamkmansoori/Lymbix.Ai/main/assets/icon.png">
+<link rel="icon" type="image/svg+xml" href="https://raw.githubusercontent.com/islamkmansoori/Lymbix.Ai/main/assets/brand/lymbix-mark.svg">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -24,7 +25,7 @@
   "programmingLanguage": "Python",
   "runtimePlatform": "Claude Code",
   "license": "https://opensource.org/licenses/MIT",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "author": {"@type": "Person", "name": "Islam Mansoori"},
   "keywords": "Claude Code, plugin, subagents, model selection, reasoning effort, LLM routing, cost, SWE-bench"
 }
@@ -50,7 +51,7 @@
 @media (prefers-color-scheme: dark) { :root { --bg: #181c26; --fg: #e8ebf2; --muted: #9aa3b8; --line: #2c3242; --accent: #60a5fa; --code: #222838; } }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
-h1 { font-size: 2.1rem; margin: 0 0 8px; } h2 { margin-top: 40px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+h1 { font-size: 2.1rem; margin: 0 0 16px; line-height: 0; } .logo { display: block; width: 100%; max-width: 320px; height: auto; border-radius: 16px; } h2 { margin-top: 40px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 p.lead { font-size: 1.2rem; color: var(--muted); margin-top: 0; }
 a { color: var(--accent); } code, pre { background: var(--code); border-radius: 6px; } code { padding: 1px 5px; }
 pre { padding: 12px 14px; overflow-x: auto; }
@@ -61,9 +62,9 @@ th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; whi
 </head>
 <body>
 <main>
-<h1>Lymbix</h1>
+<h1><img class="logo" src="https://raw.githubusercontent.com/islamkmansoori/Lymbix.Ai/main/assets/brand/lymbix-logo.svg" alt="Lymbix.ai" width="492" height="176"></h1>
 <p class="lead">Pick the right Claude model and effort for every task and subagent, automatically, and check the rules on real tasks.</p>
-<p><a class="btn" href="https://github.com/islamkmansoori/Lymbix.Ai">GitHub repository</a><a class="btn" href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/bench/results/REPORT.md">Benchmark report</a></p>
+<p><a class="btn" href="https://github.com/islamkmansoori/Lymbix.Ai">GitHub repository</a><a class="btn" href="kpis.html">What you get, in numbers</a><a class="btn" href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/bench/results/REPORT.md">Benchmark report</a></p>
 
 <p>A Claude Code plugin. Before a subagent or worker starts, it reads the task (a story, a GitHub issue or a plain prompt), the labels people put on it and the repository it touches, and chooses <strong>Sonnet or Opus</strong> and an <strong>effort level</strong>. Every choice comes with its reasons. Guessed risk never raises the bill; only explicit lines, labels and configured paths do. A stronger model is tried only when the worker itself failed. Standard-library Python 3.9+, MIT, no dependencies.</p>
 

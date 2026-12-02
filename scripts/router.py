@@ -51,6 +51,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -114,7 +115,7 @@ def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, 
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -155,7 +156,7 @@ class ConfigError(ValueError):
         self.path = path
 
 
-DEEP_SECTIONS = ("tools",)   # sections whose entries are merged one more level deep (one tool's field at a time)
+DEEP_SECTIONS = ("tools", "currency")   # sections whose entries are merged one more level deep (one tool's field at a time)
 
 
 def lay_over(cfg: Dict[str, Any], own: Dict[str, Any]) -> None:
@@ -1019,21 +1020,26 @@ def savings(records: List[Dict[str, Any]], cfg: Dict[str, Any], baseline: Option
     return out
 
 
-def savings_report(s: Dict[str, Any]) -> List[str]:
+def savings_report(s: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    def m(x: float) -> str:
+        return fmt_money(x, cfg)
     def pct(a: float, b: float) -> str:
         return f"{a / b:.0%}" if b else "-"
     lines = [f"Estimated from Claude Code's own usage records: {s['replies']:,} model replies in {s['sessions']} sessions, "
              f"{s['days'][0]} to {s['days'][1]}. Prices: Anthropic API list prices per token (a subscription is billed "
              f"differently; read these as API-equivalent dollars). Baseline: the same tokens on {s['baseline']}.", "",
              "| Who | Model | Replies | Tokens | Estimated cost | Same tokens on the baseline |", "|---|---|---|---|---|---|"]
+    said = currency_line(cfg) if cfg is not None else ""
+    if said:
+        lines.insert(1, said)
     for r in s["rows"]:
-        lines.append(f"| {r['who']} | {r['model']} | {r['replies']:,} | {r['tokens']:,} | ${r['cost']:,.2f} | ${r['at_baseline']:,.2f} |")
+        lines.append(f"| {r['who']} | {r['model']} | {r['replies']:,} | {r['tokens']:,} | {m(r['cost'])} | {m(r['at_baseline'])} |")
     lines.append("")
     for who in ("subagents", "main sessions", "all"):
         v = s[who]
         word = "saved" if v["saved"] >= 0 else "cost more"
-        lines.append(f"- **{who.capitalize()}:** ${v['cost']:,.2f} against ${v['at_baseline']:,.2f} on the baseline: "
-                     f"{word} ${abs(v['saved']):,.2f} ({pct(abs(v['saved']), v['at_baseline'])}).")
+        lines.append(f"- **{who.capitalize()}:** {m(v['cost'])} against {m(v['at_baseline'])} on the baseline: "
+                     f"{word} {m(abs(v['saved']))} ({pct(abs(v['saved']), v['at_baseline'])}).")
     if s["unpriced"]:
         lines.append(f"- Not priced (add them to `prices`): {s['unpriced']}")
     lines += ["", "Same tokens on the baseline assumes the baseline model would have used the same number of tokens; "
@@ -1314,7 +1320,8 @@ def report_screen(rep: Dict[str, Any], local: Dict[str, Any]) -> Tuple[List[str]
         link = report_link(title, report_post(rep, table=False)[1])
     lines = [f"Lymbix {VERSION}: a savings report for this project. Nothing has been sent.",
              f"It covers {local['from']} to {local['to']}. The post between the lines is all that would be shared: "
-             "totals only, no project name, file name, prompt, date or session id.", "", "-" * 72, title, "", body,
+             "totals only, no project name, file name, prompt, date or session id. Its amounts are in US dollars, "
+             "whatever currency the other screens show, so that posts can be added up.", "", "-" * 72, title, "", body,
              "-" * 72, ""]
     if not local["routed_starts"]:
         lines.append("The router has not routed a subagent here yet, so these are models picked by hand. "
@@ -2461,10 +2468,11 @@ def link_remove(home: Optional[pathlib.Path] = None, env: Optional[Dict[str, str
             for f in p.iterdir():
                 if f.is_file() and re.fullmatch(r"(router|route_agent)\.[\w.-]+\.pyc", f.name):
                     f.unlink()
-    try:
-        (machine / MANIFEST).unlink()
-    except OSError:
-        pass
+    for gone in (MANIFEST,):
+        try:
+            (machine / gone).unlink()
+        except OSError:
+            pass
     for e in sorted([x for x in entries if x["kind"] in ("folder", "cache") and x.get("created")],
                     key=lambda x: len(pathlib.Path(x["path"]).parts), reverse=True):
         p = pathlib.Path(e["path"])
@@ -2621,7 +2629,7 @@ def routing_state(cwd: pathlib.Path, path: Optional[pathlib.Path] = None, env: O
     last, count = last_routed(cwd / cfg["hook"]["runs_log"], session)
     return {"on": bool(cfg["hook"].get("enabled", True)), "where": where, "by": by, "by_version": theirs,
             "can_switch": not old, "why": why, "band": band_show(cfg),
-            "name": str(band_rules(cfg).get("name") or "Lymbix"),
+            "name": str(band_rules(cfg).get("name") or "Lymbix-AI"),
             "last": {"chosen": chosen_of(last), "time": str(last.get("time", ""))} if last else None,
             "count": count, "version": VERSION, "home": f"https://github.com/{HOME_REPO}"}
 
@@ -2716,6 +2724,10 @@ def live_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     own = cfg.get("live")
     for k, v in (own.items() if isinstance(own, dict) else []):
         base = out.get(k)
+        if k == "shades":                    # a map from a family word to a number: one bad entry keeps the shipped map
+            if isinstance(v, dict) and v and all(isinstance(f, str) and number(n) and n >= 1 for f, n in v.items()):
+                out[k] = {f.lower(): int(n) for f, n in v.items()}
+            continue
         if k not in out or (number(base) and number(v)) or (not number(base) and type(base) is type(v)):
             out[k] = v
     cols = out.get("columns")
@@ -2723,18 +2735,38 @@ def live_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
                                                     and number(c.get("width")) and c["width"] > 0 for c in cols)):
         out["columns"] = _SHIPPED_LIVE[0].get("columns") or []
     return out
-MAIN_CHAT_LINE = "Your main chat is not changed. Its model is the one you pick (model picker or /model)."
+_SHIPPED_BAND: List[Dict[str, Any]] = []   # the shipped `band` section, read once
+
+
+def about_items(st: Dict[str, Any], cfg: Dict[str, Any]) -> List[Dict[str, str]]:
+    """What "What is this?" says, as `{label, text}` items, from `band.about_on` or `band.about_off` in the rules with
+    `{name}` and `{on}` filled in. Something else in someone's rules file is passed over and the shipped list stands."""
+    key = "about_on" if st["on"] else "about_off"
+
+    def sound(v: Any) -> bool:
+        return isinstance(v, list) and bool(v) and all(
+            isinstance(x, dict) and isinstance(x.get("label"), str) and isinstance(x.get("text"), str) and x["text"].strip()
+            for x in v)
+    items = band_rules(cfg).get(key)
+    if not sound(items):
+        if not _SHIPPED_BAND:
+            try:
+                shipped = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8")).get("band")
+            except (OSError, ValueError, AttributeError):
+                shipped = None
+            _SHIPPED_BAND.append(shipped if isinstance(shipped, dict) else {})
+        items = _SHIPPED_BAND[0].get(key)
+        if not sound(items):
+            items = []
+    return [{"label": x["label"].replace("{name}", st["name"]).replace("{on}", ON_LABEL),
+             "text": x["text"].replace("{name}", st["name"]).replace("{on}", ON_LABEL),
+             "icon": x["icon"] if isinstance(x.get("icon"), str) else ""} for x in items]
 
 
 def explain_lines(st: Dict[str, Any], cfg: Dict[str, Any]) -> List[str]:
-    """What routing does here, in three short lines: the explainer under the row, `/routing help` and
-    `routing --explain` all print these."""
-    name = st["name"]
-    if st["on"]:
-        return [f"{name} picks the model for agents only: the side tasks Claude starts (subagents).", MAIN_CHAT_LINE,
-                "Savings shown are estimates at API list prices. They are not your bill."]
-    return [f"{name} is off in this folder: agents run on your main chat's model.", MAIN_CHAT_LINE,
-            f'Pick "{ON_LABEL}" to let it choose a model for each agent.']
+    """What routing does here, as plain strings (`label: text`, or the text alone): `/routing help`,
+    `routing --explain` and an older module print these. They are the same content as `about`."""
+    return [f"{x['label']}: {x['text']}" if x["label"] else x["text"] for x in about_items(st, cfg)]
 
 
 def routing_words(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -2750,7 +2782,7 @@ def routing_words(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
                       "stale": "The board could not be updated. /routing says why.",
                       "usage": "Use /routing, /routing on, /routing off, /routing help, /routing live or /routing close."},
             "line": status_line(on, None),
-            "explain": explain_lines(st, cfg),
+            "explain": explain_lines(st, cfg), "about": about_items(st, cfg),
             "timing": {"after_start_ms": int(live_rules(cfg)["after_start_ms"])}}
 
 
@@ -2797,7 +2829,7 @@ def routing_said(st: Dict[str, Any]) -> str:
 def routing_chips(st: Dict[str, Any]) -> Dict[str, Any]:
     """The two small buttons for the first draw, before the board has answered: the switch's own facts only."""
     on = bool(st["on"])
-    return {"main": {"text": f"{LIVE_LABEL}: {'On' if on else OFF_LABEL}", "tone": "good" if on else "plain"}, "agents": None,
+    return {"main": {"text": f"{st.get('name') or 'Lymbix-AI'}: {'On' if on else OFF_LABEL}", "tone": "good" if on else "plain"}, "agents": None,
             "frames": [], "steady": [IDLE_MARKS[0] if on else OFF_MARK, ""], "ms": 0, "for_ms": 0}
 
 
@@ -2806,10 +2838,11 @@ def live_chips(on: bool, total_tasks: int, complete: bool, working: int, cfg: Di
     live board. `frames` holds the two marks once per step, one of them moving at a time; `steady` the two marks
     while nothing moves."""
     work_ms, idle_ms, beat = pulse_rules(cfg)
+    name = str(band_rules(cfg).get("name") or "Lymbix-AI")
     if not on:
-        return {"main": {"text": f"{LIVE_LABEL}: {OFF_LABEL}", "tone": "plain"}, "agents": None, "frames": [],
+        return {"main": {"text": f"{name}: {OFF_LABEL}", "tone": "plain"}, "agents": None, "frames": [],
                 "steady": [OFF_MARK, ""], "ms": 0, "for_ms": 0}
-    main = {"text": f"{LIVE_LABEL}: On", "tone": "good"}
+    main = {"text": f"{name}: On", "tone": "good"}
     if working > 0:
         out = {"main": main, "agents": {"text": f"{_count(working, 'agent')} working", "tone": "good"},
                "frames": [[IDLE_MARKS[0], m] for m in WORK_MARKS], "steady": [IDLE_MARKS[0], WORK_MARKS[0]],
@@ -2829,8 +2862,8 @@ def routing_answer(st: Dict[str, Any], cfg: Dict[str, Any], said: str = "", ok: 
     filled only by a call that switched."""
     words = routing_words(st, cfg)
     return {**st, "value": words["value"], "choices": words["choices"], "flip": words["flip"], "words": words["words"],
-            "explain": words["explain"], "line": words["line"], "chips": routing_chips(st), "said": said, "timing": words["timing"], "ok": ok,
-            "problem": problem}
+            "explain": words["explain"], "about": words["about"], "line": words["line"], "chips": routing_chips(st), "said": said, "timing": words["timing"], "ok": ok,
+            "problem": problem, "currency": currency_block(cfg)}
 
 
 def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]] = None,
@@ -2904,7 +2937,10 @@ def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]]
     out.append(f"- Python: {sys.version.split()[0]}.")
     limits = {k: v for k, v in (cfg.get("budget") or {}).items() if k in ("daily", "weekly", "monthly") and v}
     if limits:
-        out.append("- Budget: " + ", ".join(f"{k} ${v}" for k, v in limits.items()) + ". Spend so far: `budget`.")
+        shown = currency_block(cfg)["shown"] != "USD"
+        out.append("- Budget: " + ", ".join((f"{k} {fmt_money(v, cfg)} ({fmt_money(v, cfg, us=True, code='USD')})" if shown else f"{k} ${v}")
+                                            for k, v in limits.items()) + ". Spend so far: `budget`."
+                   + (f" {currency_line(cfg)}" if shown else ""))
     return out, on and not found
 
 
@@ -2944,11 +2980,22 @@ def budget_status(folders: List[pathlib.Path], cfg: Dict[str, Any], today: Optio
     return out
 
 
-def budget_report(s: Dict[str, Any]) -> List[str]:
+def budget_report(s: Dict[str, Any], cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     names = {"daily": "Today", "weekly": "Last 7 days", "monthly": "This month"}
     lines = ["API-equivalent spend from Claude Code's usage records (a subscription is billed differently)."]
+    said = currency_line(cfg) if cfg is not None else ""
+    if said:
+        lines.append(said)
     for k, v in s["periods"].items():
-        if v["limit"]:
+        if said:       # another currency first, the US dollars it comes from in brackets
+            both = lambda x: f"{fmt_money(x, cfg)} ({fmt_money(x, cfg, us=True, code='USD')})"  # noqa: E731
+            if v["limit"]:
+                lines.append(f"- {names[k]}: {fmt_money(v['spent'], cfg)} of {fmt_money(v['limit'], cfg)} "
+                             f"({fmt_money(v['spent'], cfg, us=True, code='USD')} of {fmt_money(v['limit'], cfg, us=True, code='USD')}), "
+                             f"{v['spent'] / v['limit']:.0%}: {v['level']}")
+            else:
+                lines.append(f"- {names[k]}: {both(v['spent'])}, no limit set")
+        elif v["limit"]:
             lines.append(f"- {names[k]}: ${v['spent']:,.2f} of ${v['limit']:,.2f} ({v['spent'] / v['limit']:.0%}): {v['level']}")
         else:
             lines.append(f"- {names[k]}: ${v['spent']:,.2f} (no limit set)")
@@ -2987,7 +3034,7 @@ def budget_cap(cwd: pathlib.Path, cfg: Dict[str, Any], now: Optional[float] = No
         return None
     rung = int(b.get("throttle_rung", 0))
     model, effort = cfg["ladder"][rung]
-    return {"rung": rung, "reason": f"daily budget {spent / limit:.0%} used (${spent:,.2f} of ${limit:,.2f}): capped at "
+    return {"rung": rung, "reason": f"daily budget {spent / limit:.0%} used ({fmt_money(spent, cfg)} of {fmt_money(limit, cfg)}): capped at "
                                     f"{model}, {effort} (critical and risky tasks, and retries, are not capped)"}
 
 
@@ -3014,12 +3061,16 @@ WORK_MS = 300                       # the shipped working beat, when someone's r
 IDLE_MS = 700                       # the shipped idle beat, likewise
 LIVE_MARKS = {"starting": "\u2026", "working": "\u25cf", "done": "\u2713", "stopped": "\u25a0",
               "did_not_start": "\u00d7", "no_record": "?", "not_routed": "\u2013"}
+MIX_GROUPS = 4                      # the most models the model bar names; the rest are one group, `other`
+ROW_STATES = {"starting": "starting", "working": "working", "done": "done", "stopped": "stopped",
+              "no_record": "stopped", "did_not_start": "stopped", "not_routed": "stopped"}   # the four states a row has
 LIVE_ARROWS = {"up": "\u25b2", "down": "\u25bc", "flat": ""}       # which way the total last moved
 LIVE_TONES = {"up": "good", "down": "bad", "flat": "plain"}
 SPARK_MARKS = "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"   # the small chart: eight heights of one block
 LIVE_WORDS = {"did_not_start": "did not start", "no_record": "no record", "not_routed": "not routed"}
 NO_ESTIMATE = "no estimate"
 ACTIVE = ("starting", "working")
+UNROUTED = ("not_routed", "did_not_start")     # a start the router did not choose for, or one that never ran
 RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]+)"')
 
 
@@ -3169,6 +3220,43 @@ def task_status(row: Dict[str, Any], meta: Optional[Dict[str, Any]], ends: Dict[
     return "working"
 
 
+def row_time(row: Dict[str, Any]) -> float:
+    """When the hook wrote a row of its log, in seconds since 1970; 0.0 when it cannot be read."""
+    return float(row.get("at") or 0) or stamp_of(str(row.get("time") or ""))
+
+
+def effective_rows(rows: List[Dict[str, Any]], index: Dict[str, Dict[str, Any]], ends: Dict[str, Any],
+                   cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The hook's rows with each refused-and-re-sent call counted once. In Claude Code's auto mode a call the hook
+    rewrites is refused once and the caller sends it again with the values the hook printed, so the log holds a
+    `routed` row for the call that never started and a `kept (explicit)` row for the one that ran. A `routed` row
+    whose call has no record and ended in an error is paired with the first later, unused `kept (explicit)` row
+    with the same type, description, model and effort, written within `live.resend_seconds`. The pair is one
+    agent: the refused row is dropped and the re-send becomes a `routed` row (`resent`: true) that keeps its own
+    call id. A call that did start is never paired, and a row that finds no partner stays as it is."""
+    window = float(live_rules(cfg)["resend_seconds"])
+    drop: Set[int] = set()
+    again: Set[int] = set()
+    for i, r in enumerate(rows):
+        call = str(r.get("tool_use_id") or "")
+        if r.get("action") != "routed" or not call or call in index or i in again:
+            continue
+        end = ends.get(call) or ["", ""]
+        if end[0] != "error":
+            continue
+        began = row_time(r)
+        for j in range(i + 1, len(rows)):
+            x = rows[j]
+            if j in again or j in drop or x.get("action") != "kept (explicit)":
+                continue
+            if all(x.get(k) == r.get(k) for k in ("agent_type", "description", "model", "effort")) \
+                    and 0 <= row_time(x) - began <= window:
+                drop.add(i)
+                again.add(j)
+                break
+    return [{**r, "action": "routed", "resent": True} if i in again else r for i, r in enumerate(rows) if i not in drop]
+
+
 def has_estimate(task: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     """"" when a helper gets an estimated saving, else the reason it does not: `not_routed`; `no_reply` (nothing on
     record yet); `no_price` (a model it ran on, or the model that started it, has no price); `no_starter` (the reply
@@ -3195,12 +3283,292 @@ def has_estimate(task: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     return ""
 
 
-def money(x: float) -> str:
-    """A dollar figure as the row and the board write it: marked as an estimate, signed, to the cent."""
-    cents = round(float(x), 2)
-    if cents == 0:
-        return "est. $0.00"
-    return f"est. {'+' if cents > 0 else '-'}${abs(cents):,.2f}"
+# ---- currency: money in the user's own currency (display only; every number stays US dollars) -------------------
+
+_REGION_MEMO: Dict[str, str] = {}      # the region found on this machine, once per process
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def region_of_locale(text: Optional[str]) -> Tuple[str, bool]:
+    """(region, strong) of a locale name: `en_US@rg=inzzzz` gives ("IN", True) (the region override wins); `en_US.UTF-8`
+    gives ("US", False); C, POSIX and a name with no region give ("", False)."""
+    t = (text or "").strip()
+    m = re.search(r"rg=([A-Za-z]{2})", t)
+    if m:
+        return m.group(1).upper(), True
+    parts = re.split(r"[_-]", re.split(r"[.@]", t)[0])
+    if len(parts) >= 2 and re.fullmatch(r"[A-Za-z]{2}", parts[-1]):
+        return parts[-1].upper(), False
+    return "", False
+
+
+def _apple_locale() -> str:
+    """macOS: the AppleLocale of the user's global preferences, read from the file with plistlib (no program is
+    started); "" elsewhere, or when the file is missing or unreadable."""
+    if sys.platform != "darwin":
+        return ""
+    try:
+        import plistlib
+        with open(pathlib.Path.home() / "Library" / "Preferences" / ".GlobalPreferences.plist", "rb") as fh:
+            v = plistlib.load(fh).get("AppleLocale")
+        return v if isinstance(v, str) else ""
+    except Exception:  # noqa: BLE001  missing, unreadable or not a plist: no region from here
+        return ""
+
+
+def _python_locale() -> str:
+    import locale
+    try:
+        return locale.getlocale()[0] or ""
+    except (ValueError, TypeError, locale.Error):
+        return ""
+
+
+def _windows_locale() -> str:
+    if sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(85)
+        return buf.value if ctypes.windll.kernel32.GetUserDefaultLocaleName(buf, 85) else ""  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _time_zone() -> str:
+    """The zone name the system holds (macOS, Linux: where /etc/localtime points; else the TZ value); "" on Windows."""
+    if sys.platform == "win32":
+        return ""
+    try:
+        real = os.path.realpath("/etc/localtime")
+        if "zoneinfo/" in real:
+            return real.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    return (os.environ.get("TZ") or "").lstrip(":")
+
+
+def detect_region(cur: Dict[str, Any], env: Optional[Dict[str, str]] = None, apple: Any = None, pylocale: Any = None,
+                  windows: Any = None, zone: Any = None) -> str:
+    """The two-letter region of this machine, or "". Order: macOS AppleLocale (its `rg=` override is strong), the
+    environment (LC_ALL, LC_MONETARY, LANG), Python's locale, the Windows user locale; the first region that is in
+    `countries` wins. A plain US region is weak: when it is US, or none was found, the time zone names another
+    country of `timezones`, that country wins. Nothing else is read: no network, no clock, nothing about the person."""
+    env = os.environ if env is None else env
+    countries = cur.get("countries") if isinstance(cur.get("countries"), dict) else {}
+    found = ""
+    sources = [(apple or _apple_locale)]
+    sources += [(lambda k=k: env.get(k, "")) for k in ("LC_ALL", "LC_MONETARY", "LANG")]
+    sources += [pylocale or _python_locale, windows or _windows_locale]
+    for src in sources:
+        try:
+            region, strong = region_of_locale(src())
+        except Exception:  # noqa: BLE001
+            continue
+        if region in countries:
+            if strong:
+                return region
+            found = region
+            break
+    if found in ("", "US"):
+        try:
+            where = (zone or _time_zone)()
+        except Exception:  # noqa: BLE001
+            where = ""
+        zones = cur.get("timezones") if isinstance(cur.get("timezones"), dict) else {}
+        country = str(zones.get(where) or "").upper()
+        if country in countries and country != "US":
+            return country
+        if country == "US" and not found:
+            return "US"
+    return found
+
+
+def cached_region(cfg: Dict[str, Any], detect: Any = None) -> str:
+    """`detect_region`, once per process (a board call may ask for many figures). Nothing is written anywhere."""
+    if "region" not in _REGION_MEMO:
+        cur = cfg.get("currency") if isinstance(cfg.get("currency"), dict) else {}
+        _REGION_MEMO["region"] = (detect or detect_region)(cur)
+    return _REGION_MEMO["region"]
+
+
+def _shipped_rates() -> Dict[str, Any]:
+    try:
+        r = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8")).get("currency", {}).get("rates")
+        return r if isinstance(r, dict) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def currency_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The `currency` block of the rules, read defensively: a value of the wrong kind is passed over."""
+    cur = cfg.get("currency") if isinstance(cfg.get("currency"), dict) else {}
+
+    def table(name: str) -> Dict[str, Any]:
+        t = cur.get(name)
+        return {str(k).upper(): v for k, v in t.items()} if isinstance(t, dict) else {}
+    rates = {k: float(v) for k, v in table("rates").items()
+             if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0}
+    rates.setdefault("USD", 1.0)
+    zero = cur.get("zero_decimals")
+    return {"code": str(cur.get("code") or "auto").strip(), "rates": rates, "symbols": table("symbols"),
+            "names": table("names"), "countries": table("countries"), "as_of": str(cur.get("as_of") or ""),
+            "source": str(cur.get("source") or ""), "label": str(cur.get("label") or "list rates"),
+            "stale_days": cur.get("stale_days") if isinstance(cur.get("stale_days"), (int, float)) else 120,
+            "zero": [str(z).upper() for z in zero] if isinstance(zero, list) else []}
+
+
+def currency_used(cfg: Dict[str, Any], region: Optional[str] = None) -> Tuple[str, str, str]:
+    """(the choice: "auto" or a code, the code in use, the code detected: "" for a manual choice or none found)."""
+    r = currency_rules(cfg)
+    value = r["code"].upper()
+    if value in r["rates"]:
+        return value, value, ""
+    reg = (region if region is not None else cached_region(cfg)).upper()
+    found = str(r["countries"].get(reg) or "").upper()
+    found = found if found in r["rates"] else ""
+    return "auto", found or "USD", found
+
+
+def _symbol(r: Dict[str, Any], code: str, us: bool = False) -> str:
+    if us and code == "USD":
+        return "US$"
+    sym = r["symbols"].get(code)
+    return str(sym) if sym else code + " "
+
+
+def fmt_money(usd: float, cfg: Optional[Dict[str, Any]] = None, signed: bool = False, code: Optional[str] = None,
+              us: bool = False) -> str:
+    """One figure in the user's currency: converted at the rate in the rules, the symbol (or the ISO code and a space)
+    before it, two decimals (none for `zero_decimals`), thousands separators, the sign before the symbol. With no
+    `cfg` it is US dollars. `signed` writes a plus on a gain; `us` writes US dollars as US$."""
+    if cfg is None and code is None:
+        r = {"rates": {"USD": 1.0}, "symbols": {"USD": "$"}, "zero": []}
+        code = "USD"
+    else:
+        r = currency_rules(cfg or {})
+        r["symbols"].setdefault("USD", "$")
+        if code is None:
+            code = currency_used(cfg or {})[1]
+    rate = r["rates"].get(code, 1.0)
+    dec = 0 if code in r["zero"] else 2
+    v = round(float(usd) * rate, dec)
+    sign = "+" if signed and v > 0 else "-" if v < 0 else ""
+    return f"{sign}{_symbol(r, code, us)}{abs(v):,.{dec}f}"
+
+
+def fmt_rate(rate: float, cfg: Dict[str, Any], code: str) -> str:
+    """A rate, not money: at least two decimals, at most four (zeros beyond the second dropped), thousands separators."""
+    r = currency_rules(cfg)
+    r["symbols"].setdefault("USD", "$")
+    t = f"{round(float(rate), 4):,.4f}".rstrip("0")
+    if t.endswith("."):
+        t += "00"
+    elif len(t.split(".")[1]) < 2:
+        t += "0"
+    return f"{_symbol(r, code)}{t}"
+
+
+def _date_words(iso: str) -> str:
+    try:
+        d = datetime.date.fromisoformat(iso)
+        return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+    except ValueError:
+        return iso
+
+
+def currency_block(cfg: Dict[str, Any], region: Optional[str] = None, today: Optional[datetime.date] = None) -> Dict[str, Any]:
+    """Everything a screen needs to say about the currency in use: what was chosen, what is shown, the rate and its
+    date, whether the rates are old, and the choices for a picker."""
+    r = currency_rules(cfg)
+    r["symbols"].setdefault("USD", "$")
+    value, code, detected = currency_used(cfg, region)
+    rate = r["rates"].get(code, 1.0)
+    sym = str(r["symbols"].get(code) or code)
+    day = today or datetime.date.today()
+    stale = False
+    try:
+        stale = (day - datetime.date.fromisoformat(r["as_of"])).days > float(r["stale_days"])
+    except ValueError:
+        pass
+    own = code != "USD" and _shipped_rates().get(code) != rate
+    if code == "USD":
+        note = "US dollars (list prices)"
+    else:
+        note = f"US$1 = {fmt_rate(rate, cfg, code)} {DOT} " + ("your own rate" if own else f"{r['label']}, {_date_words(r['as_of'])}")
+        if stale and not own:
+            note += f" (older than {int(r['stale_days'])} days: set currency.rates.{code} for your own rate)"
+
+    def label(c: str) -> str:
+        s = r["symbols"].get(c)
+        return f"{s} {c} {DOT} {r['names'].get(c, c)}" if s else f"{c} {DOT} {r['names'].get(c, c)}"
+    # The automatic choice names what it would pick on this machine, also while the person's own choice is in use.
+    reg = (region if region is not None else cached_region(cfg)).upper()
+    auto = str(r["countries"].get(reg) or "").upper()
+    auto = auto if auto in r["rates"] else "USD"
+    short = f"{r['symbols'][auto]} {auto}" if r["symbols"].get(auto) else auto
+    rest = sorted(c for c in r["rates"] if c not in ("USD", code))
+    order = ([code] if code != "USD" else []) + ["USD"] + rest
+    return {"value": value, "shown": code, "symbol": sym, "rate": rate, "as_of": r["as_of"], "detected": detected,
+            "stale": stale, "note": note,
+            "choices": [{"value": "auto", "label": f"Automatic ({short})"}] + [{"value": c, "label": label(c)} for c in order]}
+
+
+def currency_line(cfg: Dict[str, Any]) -> str:
+    """One short line for a printed screen, or "" when the money is in US dollars already."""
+    b = currency_block(cfg)
+    return "" if b["shown"] == "USD" else f"Shown in {b['shown']}: {b['note']}. The numbers behind stay US dollars."
+
+
+def set_currency(value: str, cfg: Dict[str, Any], cwd: Optional[pathlib.Path] = None) -> Tuple[bool, str, str]:
+    """Save the currency choice (`auto` or a code of the rate table): in this machine's own rules file, else in this
+    folder's local file. Only `currency.code` is written; every other key stays. (ok, where it was saved, problem)."""
+    rates = currency_rules(cfg)["rates"]
+    v = value.strip()
+    code = "auto" if v.lower() == "auto" else v.upper()
+    if code != "auto" and code not in rates:
+        return False, "", (f"{v!r} is not in the rate table. You may use: auto, {', '.join(sorted(rates))}. To add one, set "
+                           f'`currency.rates.{v.upper() or "<CODE>"}` (units per US dollar) in your rules file.')
+    cwd = cwd or pathlib.Path.cwd()
+    for p in (machine_rules_dir() / MACHINE_RULES, cwd / LOCAL_CONFIG):
+        try:
+            own = rules_file(p) or {}
+            cur = own.get("currency")
+            own["currency"] = {**(cur if isinstance(cur, dict) else {}), "code": code}
+            p.parent.mkdir(parents=True, exist_ok=True)
+            first = not p.exists()
+            write_atomic(p, (json.dumps(own, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            if first and p.name == LOCAL_CONFIG.name:
+                keep_out_of_git(cwd, [p.name])
+            return True, str(p), ""
+        except (OSError, ConfigError):
+            continue
+    return False, "", "Could not save the choice: neither your machine's rules file nor this folder's local file can be written."
+
+
+def currency_screen(cfg: Dict[str, Any]) -> List[str]:
+    b = currency_block(cfg)
+    r = currency_rules(cfg)
+    auto = b["value"] == "auto"
+    out = [("Currency: automatic." + (f" Found on this machine: {b['detected']}." if b["detected"] else
+                                      " Nothing found on this machine, so US dollars.")) if auto
+           else f"Currency: {b['value']} (your choice).",
+           f"In use: {b['shown']}{'' if b['symbol'] == b['shown'] else ' (' + b['symbol'] + ')'}. {b['note']}."]
+    if b["shown"] != "USD":
+        out.append(f"Rates: {r['source']}")
+        out.append((f"These rates are older than {int(r['stale_days'])} days. For a current rate, set `currency.rates.{b['shown']}` "
+                    "in your rules file.") if b["stale"] else
+                   "Rates are shipped with the router, dated and approximate; it never fetches rates. For your own rate, "
+                   f"set `currency.rates.{b['shown']}` in your rules file.")
+    out.append("Change it: `router.py currency auto` or `router.py currency <CODE>` (for example AED, EUR, INR). "
+               "Prices, `report` and `share` stay in US dollars.")
+    return out
+
+
+def money(x: float, cfg: Optional[Dict[str, Any]] = None) -> str:
+    """A figure as the row and the board write it: marked as an estimate, signed, to the cent (US dollars when there
+    is no `cfg`)."""
+    return "est. " + fmt_money(x, cfg, signed=True)
 
 
 def tone_of(x: Optional[float]) -> str:
@@ -3322,7 +3690,7 @@ def _live_state(cwd: pathlib.Path, cfg: Dict[str, Any], session: str, transcript
         session = ""
     main_file = transcript or (folder or projects_dir_for(cwd)) / (session + ".jsonl")
     sdir = main_file.parent / (main_file.stem if transcript else session)
-    blank_total = {"tasks": 0, "working": 0, "with_estimate": 0, "tokens": 0, "cost_usd": 0.0, "baseline_usd": 0.0,
+    blank_total = {"tasks": 0, "routed": 0, "working": 0, "with_estimate": 0, "tokens": 0, "cost_usd": 0.0, "baseline_usd": 0.0,
                    "saved_usd": 0.0, "change_usd": 0.0, "move": "flat"}
     out: Dict[str, Any] = {"session": session, "found": False, "complete": True, "rows": {},
                            "numbers": {"main": {"model": None, "effort": None}, "tasks": [], "total": blank_total,
@@ -3390,6 +3758,7 @@ def _live_state(cwd: pathlib.Path, cfg: Dict[str, Any], session: str, transcript
     else:
         out["found"] = main_file.is_file()
     index = session_metas(sdir) if rows else {}
+    rows = effective_rows(rows, index, st["main"].get("ends") or {}, cfg)   # a refused call and its re-send are one agent
     agent_of, _ = routed_agents([{**r, "session": sdir.name} for r in rows], index)    # {helper: the call that started it}
     call_agent = {call: agent for agent, call in agent_of.items()}
     for agent in sorted(set(agent_of) | {index[c]["parent"] for c in call_agent if index[c]["parent"]}):
@@ -3459,7 +3828,8 @@ def _live_state(cwd: pathlib.Path, cfg: Dict[str, Any], session: str, transcript
 
     counted = [t for t in tasks if t["saved_usd"] is not None]
     saved = round(sum((t["saved_usd"] for t in counted), 0.0), 4)
-    total = {"tasks": len(tasks), "working": sum(t["status"] in ACTIVE for t in tasks), "with_estimate": len(counted),
+    total = {"tasks": len(tasks), "routed": sum(t["status"] not in UNROUTED for t in tasks),
+             "working": sum(t["status"] in ACTIVE for t in tasks), "with_estimate": len(counted),
              "tokens": sum(t["tokens"]["total"] for t in tasks),
              "cost_usd": round(sum((t["cost_usd"] for t in counted), 0.0), 4),
              "baseline_usd": round(sum((t["baseline_usd"] for t in counted), 0.0), 4), "saved_usd": saved,
@@ -3527,18 +3897,175 @@ def _count(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
-def live_board(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any]) -> Dict[str, Any]:
+def short_count(n: int) -> str:
+    """A count in few characters: 980, 12.4k, 3.1M, 1.2B. One decimal, no trailing .0, and 0 for none."""
+    n = int(n)
+    if n <= 0:
+        return "0"
+    if n < 1000:
+        return str(n)
+    sizes = ((1_000, "k"), (1_000_000, "M"), (1_000_000_000, "B"))
+    at = max(i for i, (size, _) in enumerate(sizes) if n >= size)
+    if at < len(sizes) - 1 and round(n / sizes[at][0], 1) >= 1000:    # 999,950 rounds up to 1000.0k: that is 1M
+        at += 1
+    return f"{round(n / sizes[at][0], 1):.1f}".rstrip("0").rstrip(".") + sizes[at][1]
+
+
+def _split_cells(cells: int, part: float, whole: float) -> int:
+    """How many of `cells` a part of a whole takes: rounded, never 0 for a part above zero, never all of them
+    for a part smaller than the whole."""
+    first = int(round(cells * part / whole)) if whole > 0 else 0
+    if part > 0:
+        first = max(first, 1)
+    if part < whole:
+        first = min(first, cells - 1)
+    return max(0, min(first, cells))
+
+
+def _share_cells(cells: int, counts: List[int]) -> List[int]:
+    """`cells` shared by counts, by largest remainder; every count above zero gets at least one cell."""
+    total = sum(counts)
+    if not counts or total <= 0 or cells <= 0:
+        return [0] * len(counts)
+    exact = [cells * c / total for c in counts]
+    out = [max(1 if c > 0 else 0, int(e)) for c, e in zip(counts, exact)]
+    order = sorted(range(len(counts)), key=lambda i: (-(exact[i] - int(exact[i])), i))
+    k = 0
+    while sum(out) < cells:
+        out[order[k % len(order)]] += 1
+        k += 1
+    while sum(out) > cells:
+        big = max(range(len(out)), key=lambda i: (out[i], -i))
+        if out[big] <= 1:
+            break
+        out[big] -= 1
+    return out
+
+
+def percent_saved(saved: float, baseline: float) -> str:
+    """A saving as a share of what the same work costs on the chat's model, in whole percent: `34% saved`, or
+    `under 1% saved` when it rounds to nothing."""
+    pct = int(round(100.0 * float(saved) / float(baseline))) if float(baseline) > 0 else 0
+    return f"{pct}% saved" if pct >= 1 else "under 1% saved"
+
+
+def stronger_count(tasks: List[Dict[str, Any]]) -> int:
+    """How many routed agents were given a stronger model than the chat's own (their own estimate is below zero)."""
+    n = sum(1 for t in tasks if t["status"] not in UNROUTED and t["saved_usd"] is not None and round(t["saved_usd"], 2) < 0)
+    return n or sum(1 for t in tasks if t["status"] not in UNROUTED and t["saved_usd"] is not None and t["saved_usd"] < 0) or 1
+
+
+def harder_words(n: int) -> str:
+    return f"stronger model for {n} harder task" + ("" if n == 1 else "s")
+
+
+def saved_cell(x: Optional[float], cfg: Dict[str, Any]) -> str:
+    """A saving as a cell of the board: `+$0.31`, `$0.12 more` (a cost above the chat's model), or `same cost`."""
+    if x is None:
+        return NO_ESTIMATE
+    cents = round(float(x), 2)
+    return "same cost" if cents == 0 else fmt_money(cents, cfg, signed=True) if cents > 0 else fmt_money(-cents, cfg) + " more"
+
+
+def live_dash(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The board's summary: three tiles, the cost bar, the model bar and one line of what is not counted. Every
+    string is made here."""
+    lv = live_rules(cfg)
+    num = st["numbers"]
+    tasks, total, main = num["tasks"], num["total"], num["main"]["model"]
+    rows = st["rows"]
+    routed = [t for t in tasks if t["status"] not in UNROUTED]
+    some = total["with_estimate"] > 0
+    cells = max(2, int(lv["bar_cells"]))
+    saved = float(total["saved_usd"])
+    cents = round(saved, 2)
+    if some and cents > 0:
+        move = total["move"]
+        saved_tile: Dict[str, Any] = {
+            "value": percent_saved(saved, total["baseline_usd"]), "label": "est. " + fmt_money(saved, cfg), "tone": "good",
+            "arrow": LIVE_ARROWS[move], "arrow_tone": LIVE_TONES[move]}
+    elif some and cents < 0:
+        saved_tile = {"value": "est. " + fmt_money(-saved, cfg) + " more", "label": harder_words(stronger_count(tasks)),
+                      "tone": "plain"}
+    elif some:
+        saved_tile = {"value": "same cost", "label": "as on your chat's model", "tone": "plain"}
+    else:
+        saved_tile = {"value": NO_ESTIMATE, "label": "yet", "tone": "plain"}
+    working = int(total["working"])
+    top = str((cfg["ladder"][-1] or [""])[0]).lower() if cfg.get("ladder") else ""
+    strong: Dict[str, int] = {}
+    for t in routed:
+        model = t["ran_on"] or (rows.get(t["id"]) or {}).get("model")
+        label = model_label(model, None, cfg) if model else ""
+        if top and label and label.split()[0].lower() == top:
+            strong[label] = strong.get(label, 0) + 1
+    if strong:
+        kept = {"value": f"{sum(strong.values())} kept strong",
+                "label": "harder or risky work on " + sorted(strong.items(), key=lambda g: (-g[1], g[0]))[0][0],
+                "tone": "plain"}
+    else:
+        kept = {"value": "all routine", "label": "none needed the stronger model", "tone": "plain"}
+    tiles = [saved_tile,
+             {"value": _count(len(routed), "agent"), "label": "got a fitting model" + (f" {DOT} {working} working" if working > 0 else ""),
+              "tone": "plain"},
+             kept]
+
+    cost = None
+    spent, base = float(total["cost_usd"]), float(total["baseline_usd"])
+    if some and base > 0:
+        if spent <= base:
+            first = _split_cells(cells, spent, base)
+            pieces = [{"cells": first, "shade": 0}, {"cells": cells - first, "shade": 5}]
+        else:
+            first = _split_cells(cells, base, spent)
+            pieces = [{"cells": first, "shade": 0}, {"cells": cells - first, "shade": 6}]
+        cost = {"title": "Cost", "pieces": [p for p in pieces if p["cells"] > 0],
+                "text": (f"est. {fmt_money(spent, cfg)}, the same as on {model_label(main, None, cfg) or 'your chat'}"
+                         if round(spent, 2) == round(base, 2) else
+                         f"est. {fmt_money(spent, cfg)} instead of {fmt_money(base, cfg)} on {model_label(main, None, cfg) or 'your chat'}"),
+                "key": []}
+
+    mix = None
+    groups: Dict[str, int] = {}
+    for t in routed:
+        model = t["ran_on"] or (rows.get(t["id"]) or {}).get("model")
+        if model:
+            label = model_label(model, None, cfg)
+            groups[label] = groups.get(label, 0) + 1
+    if groups:
+        ranked = sorted(groups.items(), key=lambda g: (-g[1], g[0]))
+        if len(ranked) > MIX_GROUPS:
+            ranked = ranked[:MIX_GROUPS - 1] + [("other", sum(n for _, n in ranked[MIX_GROUPS - 1:]))]
+        shades = lv["shades"]
+        shade_of = [4 if label == "other" else int(shades.get(label.split()[0].lower(), 4)) for label, _ in ranked]
+        share = _share_cells(cells, [n for _, n in ranked])
+        mix = {"title": "Work", "pieces": [{"cells": c, "shade": h} for c, h in zip(share, shade_of)], "text": "",
+               "key": [{"shade": h, "text": f"{label} {DOT} {n}" if label == "other" else
+                        f"{label} {DOT} {n} " + ("harder" if top and label.split()[0].lower() == top else "routine")}
+                       for (label, n), h in zip(ranked, shade_of)]}
+
+    parts = []
+    for n, one, many in ((sum(t["status"] == "not_routed" for t in tasks), "ran on the model you set", "ran on the model you set"),
+                         (sum(t["status"] == "did_not_start" for t in tasks), "did not start", "did not start"),
+                         (sum(t["saved_usd"] is None for t in routed), "has no estimate yet", "have no estimate yet")):
+        if n > 0:
+            parts.append(f"{n} {one if n == 1 else many}")
+    return {"tiles": tiles, "cost": cost, "mix": mix, "gap": ("Not in the figures: " + f" {DOT} ".join(parts)) if parts else ""}
+
+
+def live_board(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any],
+               now: Optional[float] = None) -> Dict[str, Any]:
     """The board as it is drawn: every word, mark, tone, the arrow, the small chart and the columns. The row above
     the prompt box draws this as it stands; it decides nothing and formats no figure."""
     lv = live_rules(cfg)
     num = st["numbers"]
     tasks, total, main = num["tasks"], num["total"], num["main"]["model"]
-    head = f"Live {DOT} this chat" + (f" {DOT} main chat on {model_label(main, None, cfg)} (your pick)" if main else "")
+    head = f"Live {DOT} this chat" + (f" {DOT} your chat runs on {model_label(main, None, cfg)}" if main else "")
     board: Dict[str, Any] = {
         "head": head, "spark": "", "columns": [dict(c) for c in lv["columns"]], "rows": [], "more": "",
         "total": {"mark": "", "title": "", "model": "", "tokens": "", "saved": "", "tone": "plain", "arrow": "",
                   "arrow_tone": "plain"},
-        "note": "", "empty": ""}
+        "note": "", "empty": "", "totals": ""}
     if not st["complete"]:
         board["empty"] = "Reading this chat's records (first time only)."
     elif not tasks:
@@ -3553,18 +4080,21 @@ def live_board(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any])
 
     rows = st["rows"]
     wide = next((int(c["width"]) for c in lv["columns"] if c.get("key") == "title"), 28)
-    order = sorted(tasks, key=lambda t: (t["status"] not in ACTIVE, -rows[t["id"]]["order"]))   # working first, then newest
+    order = sorted((t for t in tasks if t["status"] not in UNROUTED),   # only the agents the router chose for
+                   key=lambda t: (t["status"] not in ACTIVE, -rows[t["id"]]["order"]))   # working first, then newest
     shown = order[:max(1, int(lv["max_rows"]))]
     for t in shown:
         x = rows[t["id"]]
         board["rows"].append({
             "id": t["id"], "mark": LIVE_MARKS[t["status"]], "title": _cut(x["title"], int(lv["title_chars"])),
-            "model": model_label(t["ran_on"] or x["model"], x["effort"], cfg),
+            "model": model_label(t["ran_on"] or x["model"], None, cfg),
             "tokens": f"{t['tokens']['total']:,}" if t["replies"] else "",
-            "saved": LIVE_WORDS.get(t["status"]) or (NO_ESTIMATE if t["saved_usd"] is None else money(t["saved_usd"])),
-            "tone": tone_of(t["saved_usd"])})
+            "state": ROW_STATES[t["status"]], "status": ROW_STATES[t["status"]],
+            "status_tone": "good" if ROW_STATES[t["status"]] in ("starting", "working") else "plain",
+            "saved": LIVE_WORDS.get(t["status"]) or saved_cell(t["saved_usd"], cfg),
+            "tone": "good" if tone_of(t["saved_usd"]) == "good" else "plain"})
     if len(order) > len(shown):
-        board["more"] = f"+{len(order) - len(shown)} earlier (in the total)"
+        board["more"] = f"+{len(order) - len(shown)} earlier (in the totals)"
     title = f"Total {DOT} {_count(total['tasks'], 'agent')}" + (f", {total['working']} working" if total["working"] else "")
     if len(title) > wide:
         title = title[len(f"Total {DOT} "):]
@@ -3572,11 +4102,18 @@ def live_board(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any])
     move = total["move"] if some else "flat"
     board["total"] = {"mark": "", "title": title, "model": f"{total['with_estimate']} with an estimate",
                       "tokens": f"{total['tokens']:,}" if total["tokens"] else "",
-                      "saved": money(total["saved_usd"]) if some else NO_ESTIMATE,
-                      "tone": tone_of(total["saved_usd"]) if some else "plain",
+                      "saved": saved_cell(total["saved_usd"], cfg) if some else NO_ESTIMATE,
+                      "tone": "good" if some and tone_of(total["saved_usd"]) == "good" else "plain",
                       "arrow": LIVE_ARROWS[move], "arrow_tone": LIVE_TONES[move]}
     board["spark"] = _spark(num["series"], int(lv["spark_points"])) if some else ""
-    board["note"] = "est. = the same tokens on your main chat's model, at list prices. Not your bill."
+    board["note"] = "Estimates: the same work on your chat's model, at list prices. Not your bill."
+    blk = currency_block(cfg)
+    if blk["shown"] != "USD":
+        own = blk["note"].split(f"{DOT} ", 1)[1].startswith("your own rate")
+        board["note"] += (f" Shown in {blk['symbol'].strip()} at US$1 = {fmt_rate(blk['rate'], cfg, blk['shown'])} "
+                          f"({'your own rate' if own else _date_words(blk['as_of'])}).")
+    board["dash"] = live_dash(st, cfg)
+    board["totals"] = totals_line(num.get("periods"), cfg, datetime.date.fromtimestamp(time.time() if now is None else now))
     return board
 
 
@@ -3585,15 +4122,23 @@ def live_ticker(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any]
     not found, before any helper was routed in this chat, with `band.ticker` false, and where the row shows no
     switch to act on (routing is off here, or an older copy routes)."""
     total = st["numbers"]["total"]
-    routed = sum(t["status"] != "not_routed" for t in st["numbers"]["tasks"])
+    routed = int(total["routed"])
     if not st["complete"] or not st["found"] or not routed or not band_rules(cfg).get("ticker", True) \
             or not routing["on"] or not routing["can_switch"]:
         return None
     if not total["with_estimate"]:
         return {"text": ("model" if routed == 1 else "models") + " picked for " + _count(routed, "agent"),
-                "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False}
-    return {"text": money(total["saved_usd"]), "tone": tone_of(total["saved_usd"]),
-            "arrow": LIVE_ARROWS[total["move"]], "arrow_tone": LIVE_TONES[total["move"]], "estimate": True}
+                "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
+    saved = float(total["saved_usd"])
+    cents = round(saved, 2)
+    if cents == 0:
+        return {"text": ("model" if routed == 1 else "models") + " picked for " + _count(routed, "agent"),
+                "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": False, "detail": ""}
+    if cents > 0:
+        return {"text": percent_saved(saved, total["baseline_usd"]), "tone": "good", "arrow": LIVE_ARROWS[total["move"]],
+                "arrow_tone": LIVE_TONES[total["move"]], "estimate": True, "detail": "est. " + fmt_money(saved, cfg)}
+    return {"text": "est. " + fmt_money(-saved, cfg) + " more", "tone": "plain", "arrow": "", "arrow_tone": "plain",
+            "estimate": True, "detail": harder_words(stronger_count(st["numbers"]["tasks"]))}
 
 
 def live_lines(board: Dict[str, Any]) -> List[str]:
@@ -3616,6 +4161,111 @@ def live_lines(board: Dict[str, Any]) -> List[str]:
     return out + [line(board["total"]), board["note"]]
 
 
+def _est_money(usd: float, cfg: Dict[str, Any]) -> str:
+    """A sum as the totals line writes it: `est. $1.00`, or `est. $1.00 more` below zero."""
+    return "est. " + (fmt_money(-usd, cfg) + " more" if round(usd, 2) < 0 else fmt_money(usd, cfg))
+
+
+def totals_line(periods: Any, cfg: Dict[str, Any], today: datetime.date) -> str:
+    """`Today est. $7.80 \u00b7 This month est. $53.61 (this folder)`; `Since 2 Dec est. ...` in place of the month
+    when the ledger began inside it; "" when the month holds nothing or there is no ledger."""
+    try:
+        if not isinstance(periods, dict) or not periods["month"]["agents"]:
+            return ""
+        since = datetime.date.fromisoformat(str(periods.get("since") or ""))
+        month_word = (f"Since {since.day} {MONTHS[since.month - 1]}"
+                      if (since.year, since.month) == (today.year, today.month) and since.day != 1 else "This month")
+        return (f"Today {_est_money(float(periods['today']['saved_usd']), cfg)} {DOT} "
+                f"{month_word} {_est_money(float(periods['month']['saved_usd']), cfg)} (this folder)")
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
+def _ledger_read(path: pathlib.Path) -> Optional[Dict[str, Any]]:
+    """The ledger as kept, cleaned of anything of the wrong kind; None when it is missing, corrupt or of another format."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        datetime.date.fromisoformat(data["since"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.get("format") != 1 or not isinstance(data.get("sessions"), dict):
+        return None
+
+    def num(x: Any) -> bool:
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+    clean: Dict[str, Any] = {}
+    for sid, days in data["sessions"].items():
+        if not isinstance(days, dict):
+            continue
+        kept = {}
+        for day, b in days.items():
+            try:
+                datetime.date.fromisoformat(day)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(b, dict) and num(b.get("saved_usd")) and num(b.get("baseline_usd")) and isinstance(b.get("agents"), int):
+                kept[day] = {"saved_usd": b["saved_usd"], "baseline_usd": b["baseline_usd"], "agents": b["agents"]}
+        if kept:
+            clean[str(sid)] = kept
+    return {"format": 1, "since": data["since"], "sessions": clean}
+
+
+def ledger_periods(cwd: pathlib.Path, cfg: Dict[str, Any], st: Dict[str, Any], now: float) -> Optional[Dict[str, Any]]:
+    """Bring this chat's entry of the ledger (`live.ledger`) up to date and return the sums for today and this
+    calendar month over all chats of this folder: each routed agent with an estimate is put in the bucket of the
+    LOCAL day its call started. The entry is replaced, never added to, so a chat counts once however often this
+    runs. The file is written (atomically) only when something changed. A ledger that cannot be read or written
+    never breaks the board: the sums then hold what could be known."""
+    session = st.get("session") or ""
+    if not (session and st.get("complete") and st.get("found")):
+        return None
+    lv = live_rules(cfg)
+    path = cwd / lv["ledger"]
+    today = datetime.date.fromtimestamp(now)
+    led = _ledger_read(path) or {"format": 1, "since": today.isoformat(), "sessions": {}}
+    before = json.dumps(led, sort_keys=True)
+    mine: Dict[str, Dict[str, Any]] = {}
+    for t in st["numbers"]["tasks"]:
+        stamp = stamp_of(t.get("started") or "")
+        if t["status"] in UNROUTED or t["saved_usd"] is None or not stamp:
+            continue
+        b = mine.setdefault(datetime.date.fromtimestamp(stamp).isoformat(), {"saved_usd": 0.0, "baseline_usd": 0.0, "agents": 0})
+        b["saved_usd"] = round(b["saved_usd"] + t["saved_usd"], 4)
+        b["baseline_usd"] = round(b["baseline_usd"] + (t["baseline_usd"] or 0.0), 4)
+        b["agents"] += 1
+    if mine:
+        led["sessions"][session] = mine
+    else:
+        led["sessions"].pop(session, None)
+    cutoff = (today - datetime.timedelta(days=max(1, int(lv["ledger_days"])))).isoformat()
+    for sid in list(led["sessions"]):
+        led["sessions"][sid] = {d: b for d, b in led["sessions"][sid].items() if d >= cutoff}
+        if not led["sessions"][sid]:
+            del led["sessions"][sid]
+    if json.dumps(led, sort_keys=True) != before:
+        try:
+            first = not path.exists()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(path, json.dumps(led, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+            if first and cfg.get("keep_run_data_out_of_git", True):
+                keep_out_of_git(cwd, [path.name])
+        except OSError:
+            pass                             # the sums below are still right for what is known
+
+    def total(match: Any) -> Dict[str, Any]:
+        out = {"saved_usd": 0.0, "baseline_usd": 0.0, "agents": 0}
+        for days in led["sessions"].values():
+            for d, b in days.items():
+                if match(d):
+                    out["saved_usd"] = round(out["saved_usd"] + b["saved_usd"], 4)
+                    out["baseline_usd"] = round(out["baseline_usd"] + b["baseline_usd"], 4)
+                    out["agents"] += b["agents"]
+        return out
+    month = f"{today.year:04d}-{today.month:02d}"
+    return {"today": total(lambda d: d == today.isoformat()), "month": total(lambda d: d[:7] == month),
+            "since": led["since"]}
+
+
 def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathlib.Path] = None, session: str = "",
                 transcript: Optional[pathlib.Path] = None, folder: Optional[pathlib.Path] = None,
                 now: Optional[float] = None, use_cache: bool = True) -> Dict[str, Any]:
@@ -3623,6 +4273,12 @@ def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathli
     the numbers behind it, and how soon to ask again (0: no need until something happens)."""
     lv = live_rules(cfg)
     st = live_state(cwd, cfg, session, transcript, folder, now, use_cache)
+    try:
+        periods = ledger_periods(cwd, cfg, st, time.time() if now is None else now)
+    except Exception:  # noqa: BLE001  the ledger is an extra: whatever goes wrong, the board goes on without it
+        periods = None
+    if periods:
+        st["numbers"]["periods"] = periods
     routing = routing_answer(routing_state(cwd, project, session=st["session"]), cfg)
     ticker = live_ticker(st, cfg, routing)
     working = sum(t["status"] in ACTIVE for t in st["numbers"]["tasks"])
@@ -3640,8 +4296,8 @@ def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathli
     return {"live": LIVE_FORMAT, "version": VERSION, "session": st["session"], "found": st["found"],
             "complete": st["complete"], "routing": routing, "ticker": ticker,
             "line": status_line(bool(routing["on"]), ticker, n_work), "pulse": pulse,
-            "chips": live_chips(bool(routing["on"]), int(st["numbers"]["total"]["tasks"]), bool(st["complete"]), working, cfg),
-            "board": live_board(st, cfg, routing), "numbers": st["numbers"], "refresh_ms": refresh,
+            "chips": live_chips(bool(routing["on"]), int(st["numbers"]["total"]["routed"]), bool(st["complete"]), working, cfg),
+            "board": live_board(st, cfg, routing, now), "numbers": st["numbers"], "refresh_ms": refresh,
             "took_ms": st["took_ms"]}
 
 
@@ -3697,6 +4353,10 @@ def main(argv: List[str]) -> int:
                     help="transcript folder; default: this folder's under ~/.claude/projects")
     lv.add_argument("--no-cache", action="store_true", help="read everything again and keep nothing")
     lv.add_argument("--json", action="store_true")
+    cu = sub.add_parser("currency", help="the currency money is shown in: `currency` shows it, `currency auto` or "
+                                         "`currency AED` sets it (display only; numbers, prices and `report` stay US dollars)")
+    cu.add_argument("value", nargs="?", help="auto, or an ISO code from the rate table (AED, EUR, INR, ...)")
+    cu.add_argument("--json", action="store_true")
     sub.add_parser("check-env", help="settings on this machine that would override the choice")
     rc = sub.add_parser("record", help="add a finished task's outcome to the log")
     rc.add_argument("task", help="the task file or owner/repo#N")
@@ -3791,6 +4451,30 @@ def main(argv: List[str]) -> int:
             return 2
         print(text) if a.json else say(text)
         return 0
+    if a.cmd == "currency":
+        ok, said, problem = True, "", ""
+        if a.value:
+            ok, where, problem = set_currency(a.value, cfg)
+            if ok:
+                try:
+                    cfg = load_config(a.config)
+                except ValueError:
+                    pass
+                now = currency_block(cfg)
+                want = "auto" if a.value.strip().lower() == "auto" else a.value.strip().upper()
+                said = f"Currency set to {want} (saved in {where})."
+                if now["value"] != want:
+                    ok, problem = False, (f"It was saved in {where}, but a later rules file of this project sets "
+                                          f"currency.code to {now['value']}, which wins here.")
+        blk = currency_block(cfg)
+        lines = [said] if said else []
+        lines += currency_screen(cfg) if not problem or ok else []
+        if a.json:
+            print(json.dumps({"ok": ok, "said": said or "\n".join(currency_screen(cfg)) if ok else said, "problem": problem,
+                              "currency": blk}, indent=1))
+        else:
+            print("\n".join(lines + ([problem] if problem else [])))
+        return 0 if ok else 1
     if a.cmd == "share":
         ok, lines = share(pathlib.Path.cwd(), a.remove)
         print("\n".join(lines))
@@ -3846,7 +4530,8 @@ def main(argv: List[str]) -> int:
             print(f"No transcripts at {missing[0]}; pass --projects-dir (a folder under ~/.claude/projects)")
             return 1
         st = budget_status(dirs, cfg)
-        print(json.dumps(st, indent=1) if a.json else "\n".join(budget_report(st)))
+        print(json.dumps({**st, "currency": currency_block(cfg), "text": budget_report(st, cfg)}, indent=1) if a.json
+              else "\n".join(budget_report(st, cfg)))
         return 1 if st["exceeded"] else 0
     if a.cmd == "savings":
         dirs = a.projects_dir or [projects_dir_for(pathlib.Path.cwd())]
@@ -3855,7 +4540,7 @@ def main(argv: List[str]) -> int:
             print(f"No transcripts at {missing[0]}; pass --projects-dir (a folder under ~/.claude/projects)")
             return 1
         res = savings(read_usage(dirs, a.since, a.until, a.mentions, a.exclude), cfg, a.baseline)
-        print(json.dumps(res, indent=1) if a.json else "\n".join(savings_report(res)))
+        print(json.dumps({**res, "currency": currency_block(cfg)}, indent=1) if a.json else "\n".join(savings_report(res, cfg)))
         return 0
     if a.cmd == "report":
         cwd = pathlib.Path.cwd()
