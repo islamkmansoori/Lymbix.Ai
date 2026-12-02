@@ -33,7 +33,11 @@ failures = 0
 
 def check(cond: bool, label: str, info: object = None) -> None:
     global failures
-    print(("PASS " if cond else "FAIL ") + label)
+    line = ("PASS " if cond else "FAIL ") + label
+    try:
+        print(line)
+    except UnicodeEncodeError:   # a console whose own encoding lacks a character of the label (Windows: the rupee sign)
+        print(line.encode("ascii", "backslashreplace").decode("ascii"))
     if not cond and info is not None:   # as plain ASCII: a console may not have the board's marks
         print("     got:", str(info)[:600].encode("ascii", "backslashreplace").decode("ascii"))
     failures += 0 if cond else 1
