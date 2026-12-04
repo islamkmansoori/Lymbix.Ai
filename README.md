@@ -163,7 +163,7 @@ The parts read like this:
 | `(● Lymbix-AI: On)  (◐ 2 agents working)` | Two agents are working now (`1 agent working` for one). |
 | `(○ Lymbix-AI: Off)` | Routing is off in this folder, and the mark is grey. There is no second part. |
 
-The words in the first part are the name in the rules (`band.name`, "Lymbix-AI"), then `On` or `Off`. The figure after the parts is the benefit so far as a percent first (`34% saved`, or `under 1% saved`) and the way it last moved; the money goes beside it in the open row (`est. $184.77`, with `est.` once). Where the agents were given a stronger model than the chat's own, it reads `est. $1.19 more`, in plain colour and with no arrow, and says `stronger model for 2 harder tasks` beside it: a choice for quality, not a fault. At exactly zero, or before an agent has an estimate, it reads `models picked for N agents`.
+The words in the first part are the name in the rules (`band.name`, "Lymbix-AI"), then `On` or `Off`. The figure after the parts is the benefit so far as a percent first (`34% saved`, or `under 1% saved`) and the way it last moved; the money goes beside it in the open row (`est. $185`, with `est.` once). Where the agents were given a stronger model than the chat's own, it reads `est. $1.19 more`, in plain colour and with no arrow, and says `stronger model for 2 harder tasks` beside it: a choice for quality, not a fault. At exactly zero, or before an agent has an estimate, it reads `models picked for N agents`.
 
 **Two lines, and why.** Claude Code draws anything that can be clicked inside its own box, under a line `From the lymbix-ai plugin`, so this form is two lines tall. A status line is one line but plain text: it cannot be clicked. It was also seen that a slash command typed while Claude is working is held by Claude Code and runs only when the turn ends. The clickable parts are why the default is two lines. `{"band": {"show": "line"}}` in a rules file gives the one text line back, as in 0.12.0:
 
@@ -187,7 +187,7 @@ Press the first button, or type `/routing`, and the row opens with the switch, t
 
 ```
 From the lymbix-ai plugin
-Lymbix-AI: [ On (agents only) ▾ ]   34% saved ▲  est. $184.77   [ What is this? ]   [ Live ]   GitHub   [ Close ]
+Lymbix-AI: [ On (agents only) ▾ ]   34% saved ▲  est. $185   [ What is this? ]   [ Live ]   GitHub   [ Close ]
 ```
 
 `Close`, or `/routing close`, shuts it back to the two parts. A row with controls always sits in a box under Claude Code's own line `From the lymbix-ai plugin`. `{"band": {"show": "always"}}` in a rules file keeps the row open all the time.
@@ -200,7 +200,7 @@ Lymbix-AI: [ On (agents only) ▾ ]   34% saved ▲  est. $184.77   [ What is th
   Safe. Your main chat is never changed. Switch Lymbix-AI off at any time.
   Tested. SWE-bench Verified pilot (Princeton, OpenAI): the same 20 of 21 bug fixes solved for 13% less.
   Private. No tracking. Lymbix-AI sends nothing anywhere on its own.
-  Savings are estimates at list prices in your currency, not your bill. Today and month totals count this folder's chats.
+  Estimates at list prices in your currency, not your bill.
   ```
 
   The figures in `Tested` are the published benchmark's (see `bench/results/REPORT.md`: 20 of 21 for $4.01 against $4.62). A rules file whose `band.about_on` or `band.about_off` is not a list of label and text, or whose note is not a text, is passed over, and the shipped words stand. The currency's rate and its date are in the currency block of `routing --json` and in the row's currency choice; the board's own note carries no rate.
@@ -400,6 +400,7 @@ How it was measured, and how to rerun it: [bench/README.md](bench/README.md). Ev
 ## Command line
 
 ```
+python3 scripts/router.py plan 20 USD                         # what you pay a month; `value --html --open` then shows what you got
 python3 scripts/router.py score TASK.md --repo . --write        # writes the choice under the task's title
 python3 scripts/router.py score --issue owner/repo#123 --repo .  # a GitHub issue (GITHUB_TOKEN for private ones)
 python3 scripts/router.py score --text "Fix the login timeout" --repo . --assess auto
@@ -445,6 +446,36 @@ A key you set replaces the default; inside a section only the fields you name ch
 ### Currency
 
 Money is shown in your own currency. By default (`currency.code` is `auto`) the router reads the region of this machine, once per run, with no program started and nothing written (macOS region setting, then `LC_ALL`, `LC_MONETARY`, `LANG`, Python's locale, the Windows locale), and uses that country's currency; a plain US region is weak, so when the machine's time zone names another country in the table, that country wins (an explicit macOS region override always wins). An unknown country gives US dollars. Nothing is fetched and nothing is sent: the 35 rates ship with the router, dated (`currency.as_of`) and approximate, and the screen says when they are older than `stale_days`. `router.py currency` shows what is in use, `router.py currency AED` (or `auto`) saves your choice in `~/.model-effort-router/model-router.json`, and the row has a list for it: open the row, press "What is this?", and `Currency:` is the last line. To use your own rate or add a currency, set `currency.rates.<CODE>` in your rules file (one rate at a time; the table stays). Only the display changes: the numbers behind it (`*_usd`, `--json`), model prices, budget limits, `report` and `share` stay US dollars.
+
+### What you paid and what you got
+
+A plain receipt, in your own currency and whole numbers:
+
+```
+You paid               ₹2,500    your plan, one month
+You used               ₹1,000    of tokens, at pay-per-token prices
+Lymbix-AI saved          ₹200    of tokens
+-----------------------------
+Total value you got    ₹1,200
+```
+
+Read it like a shop receipt: *I bought a ₹2,500 plan. I used ₹1,000 of tokens. Lymbix-AI saved ₹200. The total value I got is ₹1,200.* The three figures always add up as printed (`₹1,000 used + ₹200 saved = ₹1,200`). Under it come one sentence (`This work would have used ₹1,200 of tokens. With Lymbix-AI it used ₹1,000. You saved ₹200.`), how many times the plan was worth its fee once the total passes it, and what buying the tokens one by one would have cost against the flat fee. Where the router gave harder tasks a stronger model than your chat's own, the third row says so (`Stronger models for harder work  ₹50 more`) and nothing is counted as saved.
+
+Type what you pay for your plan once. The fee cannot be fetched: no call of Claude Code returns it and it is stored nowhere on the machine, so the router asks you and never guesses a price. The plan's name is the one thing read from Claude Code (the key `oauthAccount.planDisplayName` of its own settings file, `~/.claude.json` or `$CLAUDE_CONFIG_DIR/.claude.json`, read-only; the rest of that file, which holds an email address, is not kept or printed).
+
+```
+python3 scripts/router.py plan 2500 INR          # what you pay for one plan month (saved in your own machine rules file)
+python3 scripts/router.py plan --cycle-day 15    # the day your plan month starts (1 to 28; 1 is the calendar month)
+python3 scripts/router.py plan                   # show it;  `plan off` clears the fee
+python3 scripts/router.py value                  # the receipt, then the details, as words
+python3 scripts/router.py value --html --open    # the same as a page of your own, opened in the browser
+```
+
+The page (`reports/value-report.html` in the machine's folder, `~/.model-effort-router` unless `MODEL_EFFORT_ROUTER_HOME` says otherwise) is one file with nothing loaded from outside. It opens with the receipt and one picture: a single bar as long as the total, in two parts (used, then saved), with a thinner bar under it for the fee on the same scale. Below, under "The details", are a chart by day, a table by folder and how the numbers are made. The board shows one line from it (`This plan month: paid ₹2,500 · used ₹1,000 · saved ₹200 · total value ₹1,200`) and a `My report` button. `value --week-used N --week-resets ISO` (and `--five-hour-used`, `--five-hour-resets`) show the plan's own windows as Claude Code reports them, as given; money is never turned into plan percent.
+
+Money is easier to read: rupees are grouped the Indian way (`₹1,02,402`; the rule `currency.grouping`), and on the screens you glance at (the row, the board, this receipt) an amount of 100 or more is written without decimals (`currency.whole_from`); the tables keep two decimals.
+
+Each chat's work is kept by day in the ledger of the folder it ran in (`.claude/model-router-ledger.json`, kept out of git), and `value` adds up the ledgers of every folder this machine has a chat record for. **What is not counted:** other computers, chats on claude.ai, work before a folder's ledger began (the receipt then says `since <day>`), folders where the plugin was off, and what a plan really charges. **A plan is a flat fee, not billed per token: every figure is the same work at the published price per token, an estimate, not a bill. Do not use it for accounting.** Nothing is sent anywhere.
 
 ## Learn from your own outcomes
 

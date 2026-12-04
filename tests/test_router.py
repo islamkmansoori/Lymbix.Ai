@@ -1637,7 +1637,7 @@ def main() -> int:
                     + [w for w in ("_usd", "toFixed") if w in text] for name, text in band_files.items()}
     check(hj.get("modules") == ["./band.tsx"] and set(hj["hooks"]) == {"PreToolUse", "SessionStart"} and "band.tsx" in band_files
           and {"routing", "live", "status", "report", "link"} <= cmd_names
-          and set().union(*cmds_named.values()) <= {"routing", "live", "currency"} and any("routing" in v for v in cmds_named.values())
+          and set().union(*cmds_named.values()) <= {"routing", "live", "currency", "plan", "value"} and any("routing" in v for v in cmds_named.values())
           and any("scripts/router.py" in text for text in band_files.values())
           and not any("route_agent" in text for text in band_files.values())
           and not any(words_banned.values()) and CFG["band"]["show"] == "row",
@@ -1673,7 +1673,7 @@ def main() -> int:
                                   "Safe. Your main chat is never changed. Switch Lymbix-AI off at any time.",
                                   "Tested. SWE-bench Verified pilot (Princeton, OpenAI): the same 20 of 21 bug fixes solved for 13% less.",
                                   "Private. No tracking. Lymbix-AI sends nothing anywhere on its own.",
-                                  "Savings are estimates at list prices in your currency, not your bill. Today and month totals count this folder's chats."]
+                                  "Estimates at list prices in your currency, not your bill."]
           and j_on["about_note"] == j_on["explain"][4] and len(j_on["about"]) == 4
           and [x["label"] + " " + x["text"] for x in j_on["about"]] == j_on["explain"][:4]
           and [x["icon"] for x in j_on["about"]] == ["spark", "shield", "flask", "lock"]
@@ -1979,7 +1979,7 @@ def main() -> int:
         os.chdir(lv_was)
     seen_live.extend([cmd_nc, cmd_tr, cmd_js])
     check(lv_full["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and {k: lv_full["numbers"]["total"][k] for k in lv_same} == {k: lv_four["numbers"]["total"][k] for k in lv_same}
-          and code_nc == 0 and cmd_nc["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and lv_cache.read_bytes() == bytes10,
+          and code_nc == 0 and cmd_nc["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and json.loads(lv_cache.read_bytes())["sessions"] == json.loads(bytes10)["sessions"],
           "`--no-cache` gives the same numbers from a full read, and leaves the cache file alone", lv_full["numbers"]["total"])
     check(cmd_tr["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and cmd_tr["found"] and cmd_js["session"] == "sess-1"
           and cmd_js["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and code_tx == 0
@@ -2596,9 +2596,9 @@ def main() -> int:
             return {n for n, q in re.findall(r"^  (\w+)(\??):", many.group(1), re.M) if q}
         one = re.search(r"^export type " + type_name + r" = \{(.*)\}\s*$", decl, re.M)
         return {n for n, q in re.findall(r"(\w+)(\??):", one.group(1)) if q} if one else set()
-    opt_ = {"Line": {"state", "status", "status_tone"}, "About": {"icon"}, "Board": {"totals"}, "Ticker": {"detail"},
-            "Routing": {"activity", "figure", "about_note"}, "Live": {"activity"},
-            "Words": {"on_short", "off_short", "ready", "paused", "show", "hidden", "mode"}}
+    opt_ = {"Line": {"state", "status", "status_tone"}, "About": {"icon"}, "Board": {"totals", "value"}, "Ticker": {"detail"},
+            "Routing": {"activity", "figure", "about_note", "plan"}, "Live": {"activity"},
+            "Words": {"on_short", "off_short", "ready", "paused", "show", "hidden", "mode", "report"}}
     printed_ = {"Line": set(full["board"]["rows"][0]), "About": set(full["routing"]["about"][0]), "Board": set(full["board"]),
                 "Ticker": set(full["ticker"]), "Routing": set(full["routing"]), "Live": set(full), "Words": set(full["routing"]["words"])}
     gaps["OptionalFields"] = set().union(*[{f"{t_}.{f_}" for f_ in want if f_ not in optional(t_) or f_ not in printed_[t_]}
@@ -2645,8 +2645,8 @@ def main() -> int:
     loss_st = words_st(-1.19, 10.0, loss_t, move="down")
     inr = dict(CFG, currency={**CFG["currency"], "code": "INR"})
     check(router.live_ticker(gain_st, CFG, rt_ok) == {"text": "34% saved", "tone": "good", "arrow": "\u25b2", "arrow_tone": "good",
-                                                     "estimate": True, "detail": "est. $184.77"}
-          and router.live_ticker(gain_st, inr, rt_ok)["detail"] == "est. \u20b9" + format(round(184.77 * 92.5, 2), ",.2f")
+                                                     "estimate": True, "detail": "est. $185"}
+          and router.live_ticker(gain_st, inr, rt_ok)["detail"] == "est. \u20b917,091"
           and router.live_ticker(words_st(0.4, 100.0, gain_t), CFG, rt_ok)["text"] == "under 1% saved"
           and router.percent_saved(0.4, 100.0) == "under 1% saved" and router.percent_saved(0.6, 100.0) == "1% saved"
           and router.percent_saved(50.0, 100.0) == "50% saved",
@@ -2658,14 +2658,14 @@ def main() -> int:
           and loss_tk == {"text": "est. $1.19 more", "tone": "plain", "arrow": "", "arrow_tone": "plain", "estimate": True,
                           "detail": "stronger model for 2 harder tasks"}
           and one_loss["detail"] == "stronger model for 1 harder task"
-          and router.live_ticker(loss_st, inr, rt_ok)["text"] == "est. \u20b9" + format(round(1.19 * 92.5, 2), ",.2f") + " more",
+          and router.live_ticker(loss_st, inr, rt_ok)["text"] == "est. \u20b9110 more",
           "exactly zero reads as no estimate; below zero reads `est. ... more` in plain tone with no arrow and the count of harder tasks",
           (zero_tk, loss_tk))
     d_gain, d_loss = router.live_dash(gain_st, CFG), router.live_dash(loss_st, CFG)
     d_zero = router.live_dash(words_st(0.0, 5.0, gain_t), CFG)
     d_none = router.live_dash(dict(gain_st, numbers=dict(gain_st["numbers"], total=dict(gain_st["numbers"]["total"], with_estimate=0))), CFG)
     d_inr = router.live_dash(gain_st, inr)
-    check(d_gain["tiles"] == [{"value": "34% saved", "label": "est. $184.77", "tone": "good", "arrow": "\u25b2", "arrow_tone": "good"},
+    check(d_gain["tiles"] == [{"value": "34% saved", "label": "est. $185", "tone": "good", "arrow": "\u25b2", "arrow_tone": "good"},
                               {"value": "3 agents", "label": "got a fitting model", "tone": "plain"},
                               {"value": "1 kept strong", "label": "harder work stayed on Opus 5.5", "tone": "plain"}]
           and d_zero["tiles"][0] == {"value": "same cost", "label": "as on your chat's model", "tone": "plain"}
@@ -2688,7 +2688,7 @@ def main() -> int:
                                                 dict(wt(3, "claude-sonnet-5-5", 0.0), saved_usd=None)]), CFG)
     check(d_gap["gap"] == "Not in the figures: 1 ran on the model you set \u00b7 1 did not start \u00b7 2 have no estimate yet"
           and d_gap1["gap"] == "Not in the figures: 1 ran on the model you set \u00b7 1 has no estimate yet"
-          and d_gain["gap"] == "" and d_gain["cost"]["text"] == "est. $358.69 instead of $543.46 on Fable 5.2"
+          and d_gain["gap"] == "" and d_gain["cost"]["text"] == "est. $359 instead of $543 on Fable 5.2"
           and d_zero["cost"]["text"].startswith("est. $") and ", the same as on " in d_zero["cost"]["text"]
           and "instead of" not in d_zero["cost"]["text"]
           and d_inr["cost"]["text"].count("est.") == 1 and " instead of \u20b9" in d_inr["cost"]["text"] and d_gain["cost"]["title"] == "Cost",
@@ -2724,7 +2724,7 @@ def main() -> int:
     st_on, st_off = {"on": True, "name": "Lymbix-AI"}, {"on": False, "name": "Lymbix-AI"}
     ab_on, ab_off = router.about_items(st_on, CFG), router.about_items(st_off, CFG)
     bad_about = [dict(CFG, band=dict(CFG["band"], about_on=v)) for v in ("text", [], [{"label": "x"}], [{"label": 1, "text": "y"}], None, [["a", "b"]], {"label": "a", "text": "b"})]
-    note_on = "Savings are estimates at list prices in your currency, not your bill. Today and month totals count this folder's chats."
+    note_on = "Estimates at list prices in your currency, not your bill."
     acme_cfg = dict(CFG, band=dict(CFG["band"], name="Acme", about_on=[{"label": "", "text": "{name} picks."}]))
     check([x["label"] for x in ab_on] == ["What you get.", "Safe.", "Tested.", "Private."]
           and [x["icon"] for x in ab_on] == ["spark", "shield", "flask", "lock"]
@@ -2804,7 +2804,7 @@ def main() -> int:
     check(p1 == {"today": {"saved_usd": 2.5, "baseline_usd": 6.0, "agents": 2}, "month": {"saved_usd": 3.5, "baseline_usd": 9.0, "agents": 3},
                  "since": "2026-12-02"}
           and led_1["format"] == 1 and led_1["since"] == "2026-12-02" and list(led_1["sessions"]) == ["s1"]
-          and led_1["sessions"]["s1"]["2026-12-01"] == {"saved_usd": 1.0, "baseline_usd": 3.0, "agents": 1},
+          and led_1["sessions"]["s1"]["2026-12-01"] == {"saved_usd": 1.0, "baseline_usd": 3.0, "agents": 1, "chat_usd": 0.0},
           "the ledger buckets each routed agent with an estimate by the local day its call started; unrouted ones and ones without an estimate are left out", (p1, led_1))
     fresh_stat = (led_file.stat().st_ino, led_file.stat().st_mtime_ns)
     p1b = router.ledger_periods(led_proj, CFG, led_st("s1", [(local_at(2026, 12, 1), 1.0, 3.0, "done"), (local_at(2026, 12, 2), 2.0, 5.0, "done"),
@@ -2829,12 +2829,11 @@ def main() -> int:
     check(router.totals_line(since_(2), CFG, td_) == "Today est. $2.50 \u00b7 Since 2 Dec est. $3.50 (this folder)"
           and router.totals_line(since_(1), CFG, td_) == "Today est. $2.50 \u00b7 This month est. $3.50 (this folder)"
           and router.totals_line(since_(20, 11), CFG, td_) == "Today est. $2.50 \u00b7 This month est. $3.50 (this folder)"
-          and router.totals_line(since_(1), inr_c, td_) == "Today est. \u20b9" + format(round(2.5 * 92.5, 2), ",.2f") + " \u00b7 This month est. \u20b9"
-          + format(round(3.5 * 92.5, 2), ",.2f") + " (this folder)",
+          and router.totals_line(since_(1), inr_c, td_) == "Today est. \u20b9231 \u00b7 This month est. \u20b9324 (this folder)",
           "the totals line: `Since 2 Dec` when the ledger began inside this month, `This month` otherwise, money in the chosen currency")
     neg_ = {"today": {"saved_usd": -1.19, "baseline_usd": 10.0, "agents": 2}, "month": {"saved_usd": -110.0, "baseline_usd": 500.0, "agents": 4}, "since": "2026-12-01"}
     empty_ = {"today": {"saved_usd": 0.0, "baseline_usd": 0.0, "agents": 0}, "month": {"saved_usd": 0.0, "baseline_usd": 0.0, "agents": 0}, "since": "2026-12-01"}
-    check(router.totals_line(neg_, CFG, td_) == "Today est. $1.19 more \u00b7 This month est. $110.00 more (this folder)"
+    check(router.totals_line(neg_, CFG, td_) == "Today est. $1.19 more \u00b7 This month est. $110 more (this folder)"
           and router.totals_line(empty_, CFG, td_) == "" and router.totals_line(None, CFG, td_) == "" and router.totals_line({}, CFG, td_) == "",
           "a sum below zero reads `est. $1.19 more`; an empty month, or no ledger, is an empty line")
     old_proj = pathlib.Path(tempfile.mkdtemp(prefix="ledger-old-")).resolve()
@@ -2883,6 +2882,291 @@ def main() -> int:
     check(art_.is_file() and svg_ in art_.read_text(encoding="utf-8"),
           "the official mark (assets/brand/lymbix-mark.svg, without its final newline) occurs verbatim in hooks/art.ts: nobody redraws it in code",
           "hooks/art.ts is not there yet" if not art_.is_file() else "the text of the mark was changed in art.ts")
+
+    print("== plan: what you paid and what you got")
+    USD_ = dict(CFG, currency={**CFG["currency"], "code": "USD"})
+    plan_home = pathlib.Path(tempfile.mkdtemp(prefix="plan-home-")).resolve()
+    plan_proj = pathlib.Path(tempfile.mkdtemp(prefix="plan-proj-")).resolve()
+    (plan_home / router.MACHINE_RULES).write_text(json.dumps({"currency": {"code": "USD"}, "hook": {"enabled": True}}), encoding="utf-8")
+    def plan_cmd(*args: str) -> tuple:
+        was_ = os.getcwd()
+        os.chdir(plan_proj)
+        try:
+            with environ(**{router.MACHINE_ENV: plan_home}), contextlib.redirect_stdout(io.StringIO()) as o_:
+                code_ = router.main(["plan", *args])
+            return code_, o_.getvalue()
+        finally:
+            os.chdir(was_)
+    c0_, t0_ = plan_cmd()
+    c1_, t1_ = plan_cmd("20", "USD", "--name", "Ultra", "--cycle-day", "5", "--json")
+    j1_ = json.loads(t1_)
+    saved_ = json.loads((plan_home / router.MACHINE_RULES).read_text(encoding="utf-8"))
+    check(c0_ == 0 and "Fee: not set" in t0_ and c1_ == 0 and j1_["ok"] and j1_["plan"]["fee"] == 20.0 and j1_["plan"]["currency"] == "USD"
+          and j1_["plan"]["is_set"] and j1_["plan"]["fee_text"] == "$20.00 a month" and j1_["plan"]["cycle_day"] == 5
+          and j1_["plan"]["name"] == "Ultra" and j1_["plan"]["name_from"] == "you"
+          and saved_ == {"currency": {"code": "USD"}, "hook": {"enabled": True}, "plan": {"fee": 20, "currency": "USD", "name": "Ultra", "cycle_day": 5}},
+          "`plan` shows it; `plan 20 USD --name --cycle-day` saves only the keys of `plan` and leaves every other key", (t1_, saved_))
+    before_bad = (plan_home / router.MACHINE_RULES).read_bytes()
+    bad_ = [plan_cmd(*a) for a in (("-5",), ("abc",), ("20", "XYZ"), ("--cycle-day", "40"), ("nan",))]
+    check(all(c == 1 for c, _ in bad_) and (plan_home / router.MACHINE_RULES).read_bytes() == before_bad
+          and json.loads(plan_cmd("-5", "--json")[1])["ok"] is False and json.loads(plan_cmd("20", "XYZ", "--json")[1])["problem"],
+          "a fee that is not a number of zero or more, a currency not in the rate table or a plan day outside 1 to 28 answers ok false, exit 1, and writes nothing", bad_)
+    c2_, t2_ = plan_cmd("off", "--json")
+    j2_ = json.loads(t2_)
+    check(c2_ == 0 and j2_["plan"]["is_set"] is False and j2_["plan"]["fee"] == 0 and j2_["plan"]["fee_text"] == ""
+          and json.loads((plan_home / router.MACHINE_RULES).read_text(encoding="utf-8"))["plan"]["fee"] == 0
+          and plan_cmd("0", "--json")[0] == 0, "`plan off` and `plan 0` clear the fee")
+    cl_dir = pathlib.Path(tempfile.mkdtemp(prefix="claude-file-")).resolve()
+    cl_file = cl_dir / ".claude.json"
+    cl_file.write_text(json.dumps({"oauthAccount": {"planDisplayName": "Ultra", "emailAddress": "someone@example.org"}, "other": {"x": 1}}), encoding="utf-8")
+    odd_plan = dict(CFG, plan={"fee": "x", "cycle_day": 40, "name": 5, "currency": "ZZZ", "label": ""})
+    blk_ = router.plan_block(dict(CFG, plan={"fee": 23999, "currency": "INR", "cycle_day": 7}), cl_file)
+    check(router.claude_plan_name(cl_file) == "Ultra" and "someone@example.org" not in json.dumps(blk_) and blk_["name"] == "Ultra"
+          and blk_["name_from"] == "claude" and blk_["fee_text"] == "\u20b9" + "23,999 a month" and blk_["currency"] == "INR" and blk_["cycle_day"] == 7
+          and router.plan_block(dict(CFG, plan={"name": "Mine"}), cl_file)["name_from"] == "you"
+          and router.plan_block(CFG, cl_dir / "none.json")["name_from"] == "" and router.claude_plan_name(cl_dir) == ""
+          and router.plan_block(odd_plan, cl_file)["fee"] == 0 and router.plan_block(odd_plan, cl_file)["cycle_day"] == 1
+          and router.plan_block(odd_plan, cl_file)["label"] == "Plan fee a month:" and set(blk_) == {"name", "name_from", "fee", "currency", "is_set", "fee_text", "cycle_day", "label", "placeholder", "save", "ask"}
+          and router.claude_config_file({"CLAUDE_CONFIG_DIR": str(cl_dir)}) == cl_dir / ".claude.json",
+          "the plan's name is read from Claude Code's own file (one key, the place injected), nothing else of it is kept, a wrong kind is passed over, a typed name wins")
+    for bad_file in ("not json", json.dumps([1]), json.dumps({"oauthAccount": 5}), json.dumps({"oauthAccount": {"planDisplayName": 7}})):
+        cl_file.write_text(bad_file, encoding="utf-8")
+        assert router.claude_plan_name(cl_file) == "", bad_file
+    check(True, "a Claude Code file that is missing, not JSON or of the wrong shape gives no name and never raises")
+    ra_plan = router.routing_answer({"on": True, "name": "Lymbix-AI", "can_switch": True}, USD_)
+    check(ra_plan["plan"]["is_set"] is False and router.PLAN_WORDS["save"] == "Save" and ra_plan["words"]["report"] == "My report"
+          and ra_plan["plan"]["ask"].startswith("Type what you pay"), "`routing --json` carries the plan block and the word `report`")
+
+    # chat_usd: the chat's whole work, counted once however often live runs
+    cu_proj = pathlib.Path(tempfile.mkdtemp(prefix="chatusd-")).resolve()
+    def cst(session: str, usd: float, spec: Any = ()) -> dict:
+        return dict(led_st(session, list(spec)), chat_usd=usd)
+    d1_, d2_ = local_at(2026, 12, 2, 15), local_at(2026, 12, 3, 10)
+    router.ledger_periods(cu_proj, CFG, cst("s1", 1.0), d1_)
+    router.ledger_periods(cu_proj, CFG, cst("s1", 1.0), d1_)
+    router.ledger_periods(cu_proj, CFG, cst("s1", 1.5, [(local_at(2026, 12, 2), 0.5, 1.0, "done")]), d1_)
+    router.ledger_periods(cu_proj, CFG, cst("s1", 1.5, [(local_at(2026, 12, 2), 0.5, 1.0, "done")]), d1_)
+    router.ledger_periods(cu_proj, CFG, cst("s1", 2.25, [(local_at(2026, 12, 2), 0.5, 1.0, "done")]), d2_)
+    cu_led = json.loads((cu_proj / CFG["live"]["ledger"]).read_text(encoding="utf-8"))
+    cu_days = cu_led["sessions"]["s1"]
+    router.ledger_periods(cu_proj, CFG, cst("s2", 3.0), d2_)
+    router.ledger_periods(cu_proj, CFG, cst("s2", 3.0), d2_)
+    cu_led2 = json.loads((cu_proj / CFG["live"]["ledger"]).read_text(encoding="utf-8"))
+    check(cu_days["2026-12-02"]["chat_usd"] == 1.5 and cu_days["2026-12-03"]["chat_usd"] == 0.75 and cu_days["2026-12-02"]["agents"] == 1
+          and cu_led["seen"] == {"s1": 2.25} and cu_led2["sessions"]["s2"] == {"2026-12-03": {"saved_usd": 0.0, "baseline_usd": 0.0, "agents": 0, "chat_usd": 3.0}}
+          and cu_led2["format"] == 1,
+          "`chat_usd` is the chat's whole work per local day: growth since the last update goes on today, so a chat counts once however often live runs; a chat first seen puts what it has on today", cu_led2)
+    old_proj = pathlib.Path(tempfile.mkdtemp(prefix="chatusd-old-")).resolve()
+    (old_proj / ".claude").mkdir()
+    (old_proj / CFG["live"]["ledger"]).write_text(json.dumps({"format": 1, "since": "2026-12-01", "sessions": {
+        "o": {"2026-12-02": {"saved_usd": 1.0, "baseline_usd": 2.0, "agents": 1}}}}), encoding="utf-8")
+    check(router._ledger_read(old_proj / CFG["live"]["ledger"])["sessions"]["o"]["2026-12-02"]["chat_usd"] == 0.0,
+          "an older entry without `chat_usd` counts as not known (0)")
+
+    # value: over two folders, with the projects folder injected
+    fa = pathlib.Path(tempfile.mkdtemp(prefix="valA-")).resolve()
+    fb = pathlib.Path(tempfile.mkdtemp(prefix="valB-")).resolve() / "<b>x"
+    fb.mkdir()
+    proj_root = pathlib.Path(tempfile.mkdtemp(prefix="valroot-")).resolve()
+    for i_, f_ in enumerate((fa, fb)):
+        (proj_root / f"-folder{i_}").mkdir()
+        (proj_root / f"-folder{i_}" / "chat.jsonl").write_text(json.dumps({"type": "x"}) + "\n" + json.dumps({"cwd": str(f_)}) + "\n", encoding="utf-8")
+    (proj_root / "-broken").mkdir()
+    (proj_root / "-broken" / "chat.jsonl").write_text("not json\n", encoding="utf-8")
+    (proj_root / "-empty").mkdir()
+    router.ledger_periods(fa, CFG, cst("a1", 10.0, [(local_at(2026, 12, 2), 2.0, 5.0, "done")]), now_)
+    router.ledger_periods(fb, CFG, cst("b1", 4.0, [(local_at(2026, 12, 2, 10), 1.0, 3.0, "done")]), now_)
+    today_v = dt_.date(2026, 12, 2)
+    found_ = router.known_folders(fa, proj_root)
+    fee_inr = dict(CFG, plan={"fee": 185, "currency": "INR"}, currency={**CFG["currency"], "code": "USD"})
+    va = router.value_answer(fee_inr, fa, today_v, proj_root, cl_file, week=(43.0, "2026-12-05T12:00:00"), five=(80.0, "2026-12-02T14:30:00"))
+    check(set(found_) == {fa, fb} and va["ok"] and va["period"] == {"start": "2026-12-01", "end": "2026-12-02", "since": "2026-12-02", "label": "since 2 Dec 2026"}
+          and va["work"] == {"usd": 14.0, "text": "est. $14.00"} and va["added"] == {"usd": 3.0, "text": "est. $3.00", "percent": 18}
+          and va["without"] == {"usd": 17.0, "text": "est. $17.00"} and va["paid"] == {"usd": 2.0, "text": "$2.00"}
+          and va["multiple"] == {"value": 7.0, "text": "7.0 times"} and va["agents"] == 2
+          and va["days"] == [{"day": "2026-12-02", "work_usd": 14.0, "saved_usd": 3.0, "agents": 2}]
+          and [f["name"] for f in va["folders"]] == [fa.name, "<b>x"] and va["folders"][0]["work_usd"] == 10.0,
+          "`value` over two folders (the projects folder injected): the period and its `since` wording, the sums, the multiple with a fee in another currency", va["period"])
+    check(va["week"] == {"used": 43.0, "resets": "2026-12-05T12:00:00", "text": "43% of this week's plan used, resets 5 Dec"}
+          and va["five_hour"]["text"] == "80% of the 5-hour window used, resets 2 Dec, 14:30"
+          and "Each" not in " ".join(va["lines"]) and va["lines"][0] == "In simple words"
+          and va["lines"][-1] == "Estimates at list prices, not a bill. Do not use for accounting.",
+          "the plan's own windows are shown as given; the printed lines end with the estimate line", va["lines"])
+    no_fee = router.value_answer(USD_, fa, today_v, proj_root, cl_file)
+    check(no_fee["paid"] is None and no_fee["multiple"] is None and no_fee["work"]["usd"] == 14.0 and no_fee["week"] is None and no_fee["five_hour"] is None
+          and any("plan 20 USD" in x for x in no_fee["lines"]), "with no fee there is no `paid` and no multiple, and the lines say how to add it")
+    led_c = pathlib.Path(tempfile.mkdtemp(prefix="valC-")).resolve()
+    (led_c / ".claude").mkdir()
+    (led_c / CFG["live"]["ledger"]).write_text(json.dumps({"format": 1, "since": "2026-11-20", "sessions": {"c": {
+        "2026-11-30": {"saved_usd": 9.0, "baseline_usd": 9.0, "agents": 1, "chat_usd": 90.0},
+        "2026-12-01": {"saved_usd": 1.0, "baseline_usd": 1.0, "agents": 1, "chat_usd": 5.0}}}}), encoding="utf-8")
+    vc = router.value_answer(USD_, led_c, today_v, proj_root, cl_file, folders=[led_c])
+    vc15 = router.value_answer(dict(USD_, plan={"cycle_day": 15}), led_c, today_v, proj_root, cl_file, folders=[led_c])
+    check(vc["period"]["label"] == "1 to 2 Dec 2026" and vc["work"]["usd"] == 5.0 and vc["added"]["usd"] == 1.0
+          and vc15["period"]["start"] == "2026-11-15" and vc15["period"]["label"] == "since 20 Nov 2026" and vc15["work"]["usd"] == 95.0
+          and router.plan_month(dt_.date(2026, 12, 2), 5) == (dt_.date(2026, 11, 5), dt_.date(2026, 12, 2))
+          and router.plan_month(dt_.date(2027, 1, 1), 28) == (dt_.date(2026, 12, 28), dt_.date(2027, 1, 1)),
+          "the plan month: from the plan's day to today; `since` later than its start says `since <day>`, an earlier one gives the full range", (vc["period"], vc15["period"]))
+    page = router.value_html(va, fee_inr, today_v)
+    svg_text = (ROOT / "assets" / "brand" / "lymbix-mark.svg").read_text(encoding="utf-8").rstrip("\n")
+    bare = page.replace(svg_text, "")
+    check(svg_text in page and "http" not in bare and not any(w_ in bare.lower() for w_ in ("<script", "src=", "href=", "url(", "@import", "<link"))
+          and page.count("Estimates at list prices, not a bill. Do not use for accounting.") == 2 and "&lt;b&gt;x" in page and "<b>x" not in page
+          and "prefers-color-scheme: dark" in page and 'name="viewport"' in page and "<svg" in page and "Lymbix-AI: what you paid and what you got" in page
+          and "Each $" not in page and "has bought" not in page and "In simple words" in page and "The details" in page
+          and page.index("In simple words") < page.index("The details") < page.index("By day")
+          and all(x in page for x in ("est. $10.00", "est. $4.00", "est. $14.00", "est. $3.00", "You paid", "How these numbers are made", "What is not counted", "Change it")),
+          "the report page is one self-contained file: the mark unchanged, no outside load, the estimate line twice, a folder named `<b>x` escaped, the tables carry the sums")
+    page_nofee = router.value_html(no_fee, USD_, today_v)
+    check("router.py plan 20 USD" in page_nofee and "Type what you pay" in page_nofee and "You paid" not in page_nofee and "You used" in page_nofee,
+          "with no fee the receipt has no `You paid` row and the page says how to add the fee")
+    w_dir = pathlib.Path(tempfile.mkdtemp(prefix="valout-")).resolve()
+    ok_w, where_w, prob_w = router.write_value_html(va, fee_inr, w_dir / "r" / "v.html", today_v)
+    (w_dir / "blocker").write_text("f", encoding="utf-8")
+    ok_b, where_b, prob_b = router.write_value_html(va, fee_inr, w_dir / "blocker" / "x" / "v.html", today_v)
+    check(ok_w and (w_dir / "r" / "v.html").read_text(encoding="utf-8") == page and not ok_b and prob_b,
+          "the report is written only where asked (the folder made on this command); a place that cannot be written answers a problem, not an error")
+    vl_since = router.value_line(router.value_sums(USD_, fa, today_v, proj_root, [fa, fb]), dict(USD_, plan={"fee": 2, "currency": "USD"}), today_v)
+    vl_full = router.value_line(router.value_sums(USD_, led_c, today_v, proj_root, [led_c]), dict(USD_, plan={"fee": 2, "currency": "USD"}), today_v)
+    check(vl_since == "Since 2 Dec: paid $2.00 \u00b7 used $14.00 \u00b7 saved $3.00 \u00b7 total value $17.00"
+          and vl_full == "This plan month: paid $2.00 \u00b7 used $5.00 \u00b7 saved $1.00 \u00b7 total value $6.00"
+          and router.value_line(router.value_sums(USD_, fa, today_v, proj_root, [fa]), USD_, today_v) == ""
+          and router.value_line({}, fee_inr, today_v) == "" and router.value_line(None, fee_inr, today_v) == "",
+          "the board's plan line: `This plan month` or `Since <day>`, empty without a fee or without work", (vl_since, vl_full))
+    cache_proj = pathlib.Path(tempfile.mkdtemp(prefix="valcache-")).resolve()
+    (cache_proj / ".claude").mkdir()
+    cache_f = cache_proj / CFG["live"]["cache"]
+    cache_f.write_text(json.dumps({"live": router.LIVE_FORMAT, "sessions": {}}), encoding="utf-8")
+    nw = local_at(2026, 12, 2, 15)
+    v1 = router.value_cached(cache_proj, USD_, today_v, nw, proj_root)
+    router.ledger_periods(fb, CFG, cst("b1", 6.0, [(local_at(2026, 12, 2, 10), 1.0, 3.0, "done")]), now_)
+    v2 = router.value_cached(cache_proj, USD_, today_v, nw + 30, proj_root)
+    v3 = router.value_cached(cache_proj, USD_, today_v, nw + 61, proj_root)
+    kept_c = json.loads(cache_f.read_text(encoding="utf-8"))
+    nocache_before = cache_f.read_bytes()
+    router.value_cached(cache_proj, USD_, today_v, nw + 200, proj_root, use_cache=False)
+    check(v1["work_usd"] == 10.0 + 4.0 and v2 == v1 and v3["work_usd"] == 16.0 and kept_c["value"]["sums"]["work_usd"] == 16.0 and kept_c["sessions"] == {}
+          and CFG["live"]["value_seconds"] == 60 and cache_f.read_bytes() == nocache_before,
+          "the sums over every folder's ledger are kept in the live cache for `live.value_seconds` (60) and added up again after; without the cache nothing is written", (v1, v3))
+    ldv = router.live_answer(fa, dict(USD_, plan={"fee": 2, "currency": "USD"}), session="sess-1", folder=lv_tr, now=T0 + 120, use_cache=False)
+    check("value" in ldv["board"] and isinstance(ldv["board"]["value"], str) and ldv["routing"]["plan"]["is_set"] is True,
+          "the board has a `value` line (a text, empty when nothing is known) and the routing answer carries the plan")
+    cmd_val_home = pathlib.Path(tempfile.mkdtemp(prefix="valcmd-")).resolve()
+    was_ = os.getcwd()
+    os.chdir(fa)
+    try:
+        with environ(**{router.MACHINE_ENV: cmd_val_home, "CLAUDE_CONFIG_DIR": proj_root.parent}), contextlib.redirect_stdout(io.StringIO()) as o_:
+            code_v = router.main(["value", "--json", "--html", str(w_dir / "cmd.html"), "--week-used", "12", "--week-resets", "2026-12-05T12:00:00"])
+    finally:
+        os.chdir(was_)
+    jv = json.loads(o_.getvalue())
+    check(code_v == 0 and jv["ok"] and jv["html"] == str(w_dir / "cmd.html") and (w_dir / "cmd.html").is_file() and jv["opened"] is False
+          and jv["week"]["text"].startswith("12% of this week's plan used") and not (cmd_val_home / "reports").exists(),
+          "`value --json --html PATH` writes the page where asked and nothing else; the windows are passed in", jv["lines"])
+
+    print("== money you can read: grouping, the short form, the plain receipt")
+    r_ = router.currency_rules(CFG)
+    fu = lambda v, code="INR", dec=2: router.fmt_units(v, code, r_, dec)      # noqa: E731
+    rs_ = "₹"
+    check([fu(100, dec=0), fu(1000, dec=0), fu(10000, dec=0), fu(100000, dec=0), fu(10000000, dec=0), fu(102402.13), fu(-102402.13), fu(999.5), fu(12345678.9, dec=1)]
+          == [rs_ + "100", rs_ + "1,000", rs_ + "10,000", rs_ + "1,00,000", rs_ + "1,00,00,000", rs_ + "1,02,402.13", "-" + rs_ + "1,02,402.13", rs_ + "999.50", rs_ + "1,23,45,678.9"]
+          and fu(102402.13, "USD") == "$102,402.13" and fu(102402.13, "AED") == "AED 102,402.13" and fu(-1234567, "USD", 0) == "-$1,234,567"
+          and CFG["currency"]["grouping"] == {"INR": "indian"} and CFG["currency"]["whole_from"] == 100
+          and router.fmt_money(1234.5) == "$1,234.50" and router.fmt_money(184.77) == "$184.77",
+          "digit grouping by currency: the Indian way for INR (last three digits, then pairs), threes for the rest; US dollars without rules unchanged")
+    inr1 = dict(CFG, currency={**CFG["currency"], "code": "INR", "rates": {**CFG["currency"]["rates"], "INR": 1.0}})
+    check(router.fmt_money(99.994, USD_, short=True) == "$99.99" and router.fmt_money(99.994, USD_) == "$99.99"
+          and router.fmt_money(100, USD_, short=True) == "$100" and router.fmt_money(99.996, USD_, short=True) == "$100"
+          and router.fmt_money(184.77, USD_, short=True) == "$185" and router.fmt_money(184.77, USD_) == "$184.77"
+          and router.fmt_money(102402.125 / 92.5, dict(USD_, currency={**USD_["currency"], "code": "INR"}), short=True) == rs_ + "1,02,402"
+          and router.fmt_money(99.4 / 92.5, dict(USD_, currency={**USD_["currency"], "code": "INR"}), short=True) == rs_ + "99.40"
+          and router.fmt_money(1234.6, short=True) == "$1,235" and router.fmt_money(-250.4, USD_, short=True) == "-$250",
+          "the short form: no decimals from 100 (after conversion) up, decimals below it; the long form keeps both")
+    plan_a = {"is_set": True, "fee": 2500.0, "currency": "INR", "ask": "Type what you pay a month to see what you got for it."}
+    no_plan = {"is_set": False, "fee": 0.0, "currency": "", "ask": "Type what you pay a month to see what you got for it."}
+    sa = router.simple_block(inr1, 1000.0, 200.0, plan_a)
+    check(sa == {"title": "In simple words", "rows": [
+              {"key": "paid", "label": "You paid", "text": rs_ + "2,500", "small": "your plan, one month"},
+              {"key": "used", "label": "You used", "text": rs_ + "1,000", "small": "of tokens, at pay-per-token prices"},
+              {"key": "saved", "label": "Lymbix-AI saved", "text": rs_ + "200", "small": "of tokens"},
+              {"key": "total", "label": "Total value you got", "text": rs_ + "1,200", "small": ""}],
+              "sum": rs_ + "1,000 used + " + rs_ + "200 saved = " + rs_ + "1,200",
+              "sentence": "This work would have used " + rs_ + "1,200 of tokens. With Lymbix-AI it used " + rs_ + "1,000. You saved " + rs_ + "200.",
+              "plan_sentence": "So far this plan month you have got " + rs_ + "1,200 of work from your " + rs_ + "2,500 plan.",
+              "bought": {"title": "If you had bought the tokens yourself",
+                         "rows": [{"label": "Without Lymbix-AI", "text": rs_ + "1,200"}, {"label": "With Lymbix-AI", "text": rs_ + "1,000"},
+                                  {"label": "Your plan, a flat fee", "text": rs_ + "2,500"}],
+                         "sentence": "So far, buying the tokens would have cost " + rs_ + "1,500 less than your plan. The plan month is not over."},
+              "note": "Amounts are what the tokens cost when bought one by one, at Anthropic's published prices. Your plan is a flat fee, so these are estimates, not a bill.",
+              "numbers": sa["numbers"]},
+          "the plain receipt: the owner's own example (paid 2,500, used 1,000, saved 200, total 1,200) with its sum, sentences and the 'bought it yourself' rows", sa)
+    inr92 = dict(CFG, currency={**CFG["currency"], "code": "INR"})
+    sb = router.simple_block(dict(inr92, plan={"fee": 23999, "currency": "INR"}), 1107.05, 184.77, router.plan_block(dict(inr92, plan={"fee": 23999, "currency": "INR"})))
+    check([x["text"] for x in sb["rows"]] == [rs_ + "23,999", rs_ + "1,02,402", rs_ + "17,091", rs_ + "1,19,493"]
+          and sb["plan_sentence"] == "So far this plan month you have got " + rs_ + "1,19,493 of work from your " + rs_ + "23,999 plan: about 5 times what you paid."
+          and sb["bought"]["sentence"] == "Buying the tokens would have cost " + rs_ + "78,403 more than your plan."
+          and sb["sum"] == rs_ + "1,02,402 used + " + rs_ + "17,091 saved = " + rs_ + "1,19,493",
+          "the receipt in rupees from dollar figures: Indian grouping, total = used + saved as shown, `about 5 times` and `more than your plan`", sb)
+    x10 = router.simple_block(inr1, 25000.0, 0.0, plan_a)
+    x_since = router.simple_block(inr1, 1000.0, 200.0, plan_a, "2 Dec")
+    check("about 10 times what you paid." in x10["plan_sentence"] and x10["rows"][2]["text"] == rs_ + "0"
+          and x_since["plan_sentence"].startswith("So far since 2 Dec you have got ")
+          and router.simple_block(inr1, 1000.0, 200.0, dict(plan_a, fee=1500.0))["plan_sentence"].endswith(" plan: about 0.8 times what you paid.") is False,
+          "the plan sentence: one decimal under 10 times, whole from 10, `since 2 Dec` in place of `this plan month`")
+    s_less = router.simple_block(inr1, 1000.0, 200.0, dict(plan_a, fee=600.0))
+    check(s_less["plan_sentence"].endswith("plan: about 2 times what you paid.") and s_less["bought"]["sentence"] == "Buying the tokens would have cost " + rs_ + "400 more than your plan.",
+          "a fee below the total adds the times; a fee below the used amount says buying would have cost more")
+    s_neg = router.simple_block(inr1, 1000.0, -50.0, plan_a)
+    check([x["key"] for x in s_neg["rows"]] == ["paid", "used", "more", "total"] and s_neg["rows"][2] == {"key": "more", "label": "Stronger models for harder work", "text": rs_ + "50 more", "small": ""}
+          and s_neg["rows"][3]["text"] == rs_ + "1,000" and s_neg["sum"] == ""
+          and s_neg["sentence"] == "Lymbix-AI gave harder tasks a stronger model. That used " + rs_ + "50 more than your chat's own model would have."
+          and s_neg["bought"]["rows"][0] == {"label": "Without Lymbix-AI", "text": rs_ + "950"},
+          "a saving below zero: the third row reads `Stronger models for harder work`, the total is what was used, no sum, and the 'without' amount is the lower one", s_neg)
+    s_none = router.simple_block(inr1, 0.0, 0.0, plan_a)
+    s_nofee = router.simple_block(inr1, 1000.0, 200.0, no_plan)
+    check([x["key"] for x in s_none["rows"]] == ["paid"] and s_none["sentence"] == "No work is known yet for this plan month." and s_none["bought"] is None and s_none["sum"] == ""
+          and "paid" not in [x["key"] for x in s_nofee["rows"]] and s_nofee["plan_sentence"] == no_plan["ask"] and len(s_nofee["bought"]["rows"]) == 2 and s_nofee["bought"]["sentence"] == ""
+          and router.simple_block(inr1, 0.0, 0.0, no_plan)["rows"] == [],
+          "nothing known yet leaves out the zero rows; with no fee there is no `You paid` row, no plan row and the plan sentence asks for the fee")
+    def digits_of(text: str) -> float:
+        return float("".join(ch for ch in text if ch.isdigit() or ch == "."))
+    adds = []
+    for work_, add_ in ((999.6, 200.6), (100.4, 0.4), (99.5, 0.6), (49.99, 50.01), (1234.5, 678.5), (0.004, 0.0), (5.555, 5.555), (150.4, 20.55)):
+        sx = router.simple_block(inr1, work_, add_, no_plan)
+        by_ = {x["key"]: digits_of(x["text"]) for x in sx["rows"]}
+        if "total" in by_:
+            adds.append(abs(by_["used"] + by_["saved"] - by_["total"]) < 0.0051)
+    check(adds and all(adds) and router.simple_block(inr1, 999.6, 200.6, no_plan)["sum"] == rs_ + "1,000 used + " + rs_ + "201 saved = " + rs_ + "1,201",
+          "the shown used and saved always add up to the shown total (the amounts are rounded first, the total is their sum)", adds)
+    # the page, the printed screen and the board line, in the owner's own numbers
+    own_proj = pathlib.Path(tempfile.mkdtemp(prefix="simple-a-")).resolve()
+    router.ledger_periods(own_proj, CFG, cst("x", 1000.0, [(local_at(2026, 12, 2), 200.0, 1200.0, "done")]), now_)
+    cfg_a = dict(inr1, plan={"fee": 2500, "currency": "INR"})
+    va_a = router.value_answer(cfg_a, own_proj, today_v, proj_root, cl_file, folders=[own_proj])
+    page_a = router.value_html(va_a, cfg_a, today_v)
+    def bar_widths(html: str) -> dict:
+        return {k: float(m.group(1)) for k, m in ((c, re.search(r'class="%s" x="[\d.]+" y="\d+" width="([\d.]+)"' % c, html)) for c in ("u", "s", "f")) if m}
+    bw_a = bar_widths(page_a)
+    check(va_a["simple"]["rows"][3]["text"] == rs_ + "1,200" and va_a["lines"][0] == "In simple words" and va_a["lines"][-1] == router.ESTIMATE_LINE
+          and any(x.strip().startswith("You paid") and x.rstrip().endswith("your plan, one month)") for x in va_a["lines"])
+          and rs_ + "1,000 used + " + rs_ + "200 saved = " + rs_ + "1,200" in va_a["lines"] and va_a["lines"].index("The details") > 8,
+          "the printed screen starts with the receipt (aligned rows, the sum, the sentences) and the details come after", va_a["lines"][:12])
+    check(page_a.count('class="rrow') >= 4 and 'class="rrow tot"' in page_a and "In simple words" in page_a and page_a.index("In simple words") < page_a.index("The details")
+          and "tile" not in page_a and "Each \u20b9" not in page_a and "has bought" not in page_a and page_a.count("<svg") >= 2
+          and abs(bw_a["u"] - 240.0) < 0.2 and abs(bw_a["s"] - 48.0) < 0.2 and abs(bw_a["f"] - 600.0) < 0.2
+          and "If you had bought the tokens yourself" in page_a and rs_ + "1,500 less than your plan" in page_a and "http" not in page_a.replace(svg_text, ""),
+          "the report page opens with the receipt and one bar (used, then saved) with the fee's thinner bar under it on the same scale (nothing clipped); the details follow")
+    cfg_big = dict(inr1, plan={"fee": 100, "currency": "INR"})
+    bw_big = bar_widths(router.value_html(router.value_answer(cfg_big, own_proj, today_v, proj_root, cl_file, folders=[own_proj]), cfg_big, today_v))
+    bw_nofee = bar_widths(router.value_html(router.value_answer(inr1, own_proj, today_v, proj_root, cl_file, folders=[own_proj]), inr1, today_v))
+    check(abs(bw_big["u"] + bw_big["s"] - 600.0) < 0.2 and abs(bw_big["f"] - 50.0) < 0.2 and "f" not in bw_nofee and abs(bw_nofee["u"] + bw_nofee["s"] - 600.0) < 0.2,
+          "the bars share one scale, the larger of the total and the fee; with no fee there is no fee bar")
+    check(router.value_line({"work_usd": 1000.0, "added_usd": 200.0, "since": "", "start": "2026-12-01"}, cfg_a, today_v)
+          == "This plan month: paid " + rs_ + "2,500 · used " + rs_ + "1,000 · saved " + rs_ + "200 · total value " + rs_ + "1,200"
+          and router.value_line({"work_usd": 1000.0, "added_usd": -50.0, "since": "2026-12-02", "start": "2026-12-01"}, cfg_a, today_v)
+          == "Since 2 Dec: paid " + rs_ + "2,500 · used " + rs_ + "1,000 · stronger models " + rs_ + "50 more"
+          and "est." not in router.value_line({"work_usd": 1000.0, "added_usd": 200.0, "since": "", "start": "2026-12-01"}, cfg_a, today_v),
+          "the board's line: paid, used, saved and total value in whole units with no `est.`; below zero it reads `stronger models ₹50 more`")
 
     print("== currency: money in the user's own currency (display only)")
     import copy

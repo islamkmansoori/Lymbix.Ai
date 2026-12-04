@@ -4,7 +4,7 @@
 // Nothing in this file decides or words anything, except the one sentence shown when no Python answers.
 import type { EngineInterface } from 'claude-code'
 
-import type { Activity, Board, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
+import type { Activity, Board, Plan, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
 import { getRow, keepLive, keepRouting, keepTrouble } from './state'
 
 const PYTHONS: readonly (readonly string[])[] = [['python3'], ['python'], ['py', '-3']]
@@ -140,6 +140,12 @@ const tidyBoard = (board: Board): Board => {
     kept = rest
   }
 
+  if (kept.value !== undefined && typeof kept.value !== 'string') {
+    const { value: _left, ...rest } = kept
+
+    kept = rest
+  }
+
   return {
     ...kept,
     rows: kept.rows.map(tidyLine) as Board['rows'],
@@ -163,6 +169,14 @@ const isFigure = (value: unknown) =>
     isToneName(value.tone) &&
     (value.arrow === undefined || typeof value.arrow === 'string') &&
     (value.arrow_tone === undefined || isToneName(value.arrow_tone)))
+
+// Whether `plan` of the routing answer is well formed: the words and numbers the fee field is drawn from.
+const isPlan = (value: unknown): value is Plan =>
+  isRecord(value) &&
+  ['name', 'name_from', 'currency', 'fee_text', 'label', 'placeholder', 'save', 'ask'].every(key => typeof value[key] === 'string') &&
+  typeof value.fee === 'number' &&
+  typeof value.cycle_day === 'number' &&
+  typeof value.is_set === 'boolean'
 
 // The figure as it is kept: a `detail` that is not a string is left out, and the rest stays.
 const tidyTicker = (ticker: Live['ticker']): Live['ticker'] => {
@@ -213,6 +227,18 @@ const tidy = (answer: Routing): Routing => {
     kept = rest
   } else if (kept.figure) {
     kept = { ...kept, figure: tidyTicker(kept.figure) }
+  }
+
+  if (kept.plan !== undefined && !isPlan(kept.plan)) {
+    const { plan: _left, ...rest } = kept
+
+    kept = rest
+  }
+
+  if (kept.words.report !== undefined && typeof kept.words.report !== 'string') {
+    const { report: _left, ...words } = kept.words
+
+    kept = { ...kept, words }
   }
 
   if (kept.about_note !== undefined && typeof kept.about_note !== 'string') {
@@ -334,6 +360,55 @@ export async function askCurrency($: EngineInterface, value: string) {
   }
 
   return { ok: false, said: '', problem: NO_PYTHON }
+}
+
+// The answer of a command that only says whether it worked: what it said, why it did not, in the router's words.
+const verdict = (answer: unknown) =>
+  isRecord(answer) && typeof answer.ok === 'boolean'
+    ? {
+        ok: answer.ok,
+        said: typeof answer.said === 'string' ? answer.said : '',
+        problem: typeof answer.problem === 'string' ? answer.problem : '',
+      }
+    : { ok: false, said: '', problem: NO_PYTHON }
+
+// Asks the router to keep the plan's monthly fee, as the person typed it.
+export async function askPlan($: EngineInterface, fee: string) {
+  return verdict(parse(await run($, ['plan', fee, '--json'])))
+}
+
+// The plan's own usage windows as the engine has them, as arguments for the router: the percentages are the
+// engine's facts, handed on as they are. A missing op, an error or an empty list gives none.
+async function windows($: EngineInterface) {
+  const args: string[] = []
+
+  try {
+    const limits = (await $.session.usage()).rateLimits
+
+    for (const [kind, used, resets] of [
+      ['seven_day', '--week-used', '--week-resets'],
+      ['five_hour', '--five-hour-used', '--five-hour-resets'],
+    ] as const) {
+      const one = Array.isArray(limits) ? limits.find(item => isRecord(item) && item.kind === kind) : undefined
+
+      if (one !== undefined && typeof one.percentUsed === 'number') {
+        args.push(used, String(one.percentUsed))
+
+        if (typeof one.resetsAt === 'string' && one.resetsAt !== '') {
+          args.push(resets, one.resetsAt)
+        }
+      }
+    }
+  } catch {
+    // no windows: the router writes the report without them
+  }
+
+  return args
+}
+
+// Asks the router to write the person's report page and open it, with the plan's windows where the engine has them.
+export async function askValue($: EngineInterface) {
+  return verdict(parse(await run($, ['value', '--html', '--open', '--json', ...(await windows($))])))
 }
 
 // Asks for the board of this chat and keeps it, with the row's answer that comes in it.

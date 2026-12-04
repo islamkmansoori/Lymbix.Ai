@@ -94,7 +94,7 @@ footer{margin-top:40px;color:var(--mute);font-size:13px}
 
 <p style="margin:0 0 8px"><a href="./">Lymbix</a> · <a href="https://github.com/islamkmansoori/Lymbix.Ai">GitHub</a></p>
 <h1>Lymbix: what you get, in numbers</h1>
-<p class="sub">KPIs and key metrics, first in plain words for anyone, then the full definition of each for an engineer. Version 0.14.0 · 2 Dec 2026.</p>
+<p class="sub">KPIs and key metrics, first in plain words for anyone, then the full definition of each for an engineer. Version 0.16.0 · 2 Dec 2026.</p>
 
 <p class="legend">
 <span><span class="tag t-measured">Measured</span>counted from your own Claude Code records</span>
@@ -158,6 +158,75 @@ footer{margin-top:40px;color:var(--mute);font-size:13px}
 <p class="mute">One real chat of the author's on 2 Dec 2026 (45 tasks): estimated <b>$184.77 saved of $543.30</b> (34%) against running the same agents on Fable 5.2; agents went 27 to Opus 5.5 and 17 to Sonnet 5.5. A different baseline from the benchmark, so 34% and 13% answer different questions.</p>
 </div>
 
+
+
+<!-- ============ WHAT YOU PAID AND WHAT YOU GOT ============ -->
+<h2 id="value">What you paid and what you got</h2>
+<p class="mute">From version 0.16.0. Four plain figures that add up like a shop receipt, in whole amounts of your own currency, made on your own computer.</p>
+<div class="card" style="max-width:560px">
+  <table style="font-size:15px">
+    <tr><td>You paid <span class="mute">(your plan, one month)</span></td><td style="text-align:right"><b>₹2,500</b></td></tr>
+    <tr><td>You used <span class="mute">(of tokens, at pay-per-token prices)</span></td><td style="text-align:right"><b>₹1,000</b></td></tr>
+    <tr><td>Lymbix-AI saved <span class="mute">(of tokens)</span></td><td style="text-align:right"><b>₹200</b></td></tr>
+    <tr><td><b>Total value you got</b></td><td style="text-align:right;font-size:20px"><b>₹1,200</b></td></tr>
+  </table>
+  <p class="mute" style="font-size:13px">₹1,000 used + ₹200 saved = ₹1,200. This work would have used ₹1,200 of tokens. With Lymbix-AI it used ₹1,000. You saved ₹200.</p>
+</div>
+<div class="grid" style="margin-top:14px">
+  <div class="card kpi"><div class="num"><span class="tag t-input">You type it</span></div><div class="ask">You paid</div><p>What you pay for one plan month. You type it once: the price is not kept anywhere on your computer, so no plugin can fetch it.</p></div>
+  <div class="card kpi"><div class="num"><span class="tag t-estimate">Estimate</span></div><div class="ask">You used</div><p>The tokens your chats and agents used, at the price they cost when bought one by one (Anthropic's published prices).</p></div>
+  <div class="card kpi"><div class="num"><span class="tag t-estimate">Estimate</span></div><div class="ask">Lymbix-AI saved</div><p>How much more the same agent work would have used on your chat's own model. On a flat plan this is room left on the plan, not money returned.</p></div>
+  <div class="card kpi"><div class="num"><span class="tag t-estimate">Estimate</span></div><div class="ask">Total value you got</div><p>Used plus saved: what the same work would have used without Lymbix-AI. The two figures above always add up to it as printed.</p></div>
+</div>
+
+<h3 style="margin-top:20px">Why it is worded this way</h3>
+<div class="card"><ul>
+<li><b>A saving is judged against a reference</b> (Thaler, 1985), so the reference is said once, in plain words: "at pay-per-token prices".</li>
+<li><b>About four things is what a person holds at a glance</b> (Cowan, 2001): four figures, the total the largest, the others quiet.</li>
+<li><b>Whole amounts before percentages:</b> about a quarter of adults in OECD countries are at the lowest numeracy levels (OECD PIAAC), and even educated adults often miss simple percentage questions (Lipkus and others, 2001).</li>
+<li><b>One short note, not a long caveat:</b> in a study of 5,780 people a long caveat lowered trust more than a single hedge word (van der Bles and others, 2020; read from abstracts only).</li>
+<li><b>The closest professional pattern</b> is the AWS Savings Plans report: spend, "On-Demand spend equivalent", and net savings.</li>
+<li><b>Not proven, our own choices to test with users:</b> showing the sum under the receipt, and Indian digit grouping (₹1,02,402) for rupees.</li>
+</ul></div>
+
+<h3 style="margin-top:20px">What can be fetched, and what cannot</h3>
+<div class="card scroll"><table>
+<tr><th>Fact</th><th>Can the plugin get it?</th><th>How</th></tr>
+<tr><td>The plan's name</td><td><b>Yes</b></td><td>Claude Code keeps it in its own settings file on the computer. The plugin reads that one field and nothing else of the file.</td></tr>
+<tr><td>How much of the plan is used (the 5-hour and the weekly window)</td><td><b>Yes</b>, as a percentage</td><td>Claude Code tells a plugin. It is shown as given, and never turned into money or back.</td></tr>
+<tr><td>The price you paid</td><td><b>No</b></td><td>It is not on the computer. You type it once, under "What is this?" in the row, or with <code>router.py plan 20 USD</code>.</td></tr>
+<tr><td>A bill for the work</td><td><b>No</b></td><td>There is none on a plan. The work is priced at list prices and labelled an estimate.</td></tr>
+</table></div>
+
+<h3 style="margin-top:20px">One real account</h3>
+<div class="card">
+<p>One folder on one computer, 1 and 2 December 2026: 15 chats, 10,221 replies. Plan: Claude Ultra, ₹23,999 a month.</p>
+<div class="scroll"><table>
+<tr><th>Figure</th><th>Value</th><th>Where it comes from</th></tr>
+<tr><td>You paid</td><td><b>₹23,999</b> for the plan month</td><td>Typed by the owner</td></tr>
+<tr><td>You used, in those two days</td><td><b>est. $1,107.05</b> at list prices</td><td>Main chats est. $467.19, agents est. $639.87 (<code>router.py savings</code>)</td></tr>
+<tr><td>Lymbix-AI saved, in one chat of 2 December</td><td><b>est. $184.77</b> of est. $543.30</td><td>The live board of that chat</td></tr>
+</table></div>
+<p class="mute" style="font-size:13px">Two days of a month: the comparison with a whole month's fee is not finished, which is why the report says "since" and "so far". The first two rows say what the plan gave; only the third is the plugin.</p>
+</div>
+
+<h3 style="margin-top:20px">Your own report</h3>
+<div class="card"><ul>
+<li><b>In the row:</b> open <b>Live</b>. With a fee typed in, the last line reads <i>This plan month: paid … · used … · saved … · total value …</i>, and <b>My report</b> opens your page in the browser.</li>
+<li><b>The page</b> is a file on your computer, <code>~/.model-effort-router/reports/value-report.html</code>: the four figures as a receipt, what the same tokens would have cost if you had bought them yourself, a chart by day, a table by folder, how each number is made and what is not counted. Nothing is sent anywhere.</li>
+<li><b>In a terminal:</b> <code>router.py plan 20 USD</code> sets the fee, <code>router.py value</code> prints the figures, <code>router.py value --html --open</code> writes and opens the page.</li>
+</ul></div>
+
+<details><summary>Engineer's view: how the three figures are made</summary>
+<ul>
+<li><b>You paid</b> = <code>plan.fee</code> in <code>plan.currency</code>, for the plan month that starts on <code>plan.cycle_day</code>. Converted with the shipped rate table only to form the multiple.</li>
+<li><b>You used</b> = the sum of <code>chat_usd</code>: each chat's whole list-price cost (the main chat's replies and every agent, routed or not), kept per local day in the folder's ledger <code>.claude/model-router-ledger.json</code>. A chat counts once however often the board asks.</li>
+<li><b>Lymbix-AI saved</b> = the sum over routed agents of (cost on the chat's own model − cost on the chosen model), with auto mode's refused call and its re-send paired so one agent counts once.</li>
+<li><b>Total value you got</b> = used + saved, each rounded to a whole amount first so the printed figures always add up. Amounts of 100 or more are shown without decimals; rupees use Indian digit grouping.</li>
+<li><b>Whole account on this computer:</b> the ledgers of every folder Claude Code has records for are added up; nothing is written while reading.</li>
+<li><b>The plan's windows</b> come from Claude Code's own measure of the session and are printed as given.</li>
+<li><b>Limits:</b> estimates at list prices, not a bill, not for accounting; one computer (not your other computers, not chats on claude.ai); counting starts the day version 0.16.0 first sees a chat, and the report says "since" that day.</li>
+</ul></details>
 
 <!-- ============ THE THREE SCREENS FOR MOST USERS ============ -->
 <h2 id="screens">What most users want to see on the three screens</h2>

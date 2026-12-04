@@ -31,6 +31,8 @@ export type Words = {
   show?: string
   hidden?: string
   mode?: string
+  // The label of the button that opens the person's own report (`My report`). An older router sends none.
+  report?: string
 }
 
 // What the agents are doing, in the router's words, and how it reads: `good` is drawn in the success color.
@@ -58,6 +60,24 @@ export type Currency = {
 // for none); an older copy of the router sends none.
 export type About = { label: string; text: string; icon?: string }
 
+// The person's plan, as the router knows it: its name (and where the name came from), the monthly fee the person typed
+// once (`fee`, in `currency`; `is_set` says whether there is one, `fee_text` is how it reads), the day the plan month
+// starts, and the words of the fee field: its label, its placeholder, its button and the question to show while no fee is
+// set. An older copy of the router sends none.
+export type Plan = {
+  name: string
+  name_from: string
+  fee: number
+  currency: string
+  is_set: boolean
+  fee_text: string
+  cycle_day: number
+  label: string
+  placeholder: string
+  save: string
+  ask: string
+}
+
 // What `routing --json` answers.
 export type Routing = {
   on: boolean
@@ -82,6 +102,8 @@ export type Routing = {
   about?: About[]
   // One more line under the sections of the explainer; empty or missing: none.
   about_note?: string
+  // The person's plan and fee (the `row` form's fee field); an older copy of the router sends none.
+  plan?: Plan
   // What the agents are doing (the `row` form), and the figure of the row for while the board has none.
   activity?: Activity
   figure?: Ticker | null
@@ -158,6 +180,8 @@ export type Board = {
   empty: string
   // One line of totals (for example today and this month), drawn after the list and before `note`.
   totals?: string
+  // One line of what the plan cost, what its work was worth and what Lymbix added; empty when there is nothing to say.
+  value?: string
   // Where the router sends it, the board is drawn as this summary and the few agents in `rows`; a board without it
   // (an older copy of the router) is drawn as before: all `rows` and the `total`.
   dash?: Dash

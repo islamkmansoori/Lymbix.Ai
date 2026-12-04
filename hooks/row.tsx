@@ -5,7 +5,7 @@ import type { EngineInterface, RenderInput } from 'claude-code'
 
 import type { Live, Tone } from '../types'
 import { MARK, icon, svgOf, words, wordsWidth } from './art'
-import { askCurrency, askRouting } from './ask'
+import { askCurrency, askPlan, askRouting } from './ask'
 import { BUBBLE, GOOD, NO_LINE, colorOf, drawBoard, leaveBoard, openBoard, refresh, toggleBoard } from './board'
 import { closeBand, hide, isOpen, openRow, see, show, shut, toggleChoices } from './state'
 
@@ -76,6 +76,25 @@ export async function pick($: EngineInterface, value: string) {
 // figure and the board again.
 export async function pickCurrency($: EngineInterface, value: string) {
   const asked = await askCurrency($, value)
+  const text = asked.problem || asked.said
+
+  if (text) {
+    $.ui.toast(text)
+  }
+
+  void refresh($)
+}
+
+// Asks the router to keep the fee the person typed, says what it answered, and draws again. An empty value, and the one
+// already shown, ask nothing.
+export async function pickFee($: EngineInterface, value: string, shown: string) {
+  const fee = value.trim()
+
+  if (fee === '' || fee === shown) {
+    return
+  }
+
+  const asked = await askPlan($, fee)
   const text = asked.problem || asked.said
 
   if (text) {
@@ -324,7 +343,7 @@ const CARET = '\u25BE'
 // the router's; where a newer word is missing the older one stands.
 async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen: Awaited<ReturnType<typeof see>>) {
   const table = $.ui.resolve(e)
-  const { Box, Button, Link, Select, Text } = table
+  const { Box, Button, Input, Link, Select, Text } = table
   const Svg = svgOf(table, e.surface)
   const now = seen.row.answer
 
@@ -414,24 +433,38 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen:
 
   const money = now.currency
   const currency =
-    money === undefined || e.surface === 'mobile' ? (
-      <Box />
-    ) : (
-      <Box columnGap={1} alignItems="center">
-        <Select
-          key="currency"
-          label="Currency:"
-          value={money.value}
-          options={money.choices.map(one => ({ value: one.value, label: one.label }))}
-          onSelect={async (value: string) => {
-            if (value !== money.value && money.choices.some(one => one.value === value)) {
-              await pickCurrency($, value)
-            }
-          }}
-        />
-        {money.note === '' ? null : <Text dimColor>{money.note}</Text>}
-      </Box>
+    money === undefined || e.surface === 'mobile' ? null : (
+      <Select
+        key="currency"
+        label="Currency:"
+        value={money.value}
+        options={money.choices.map(one => ({ value: one.value, label: one.label }))}
+        onSelect={async (value: string) => {
+          if (value !== money.value && money.choices.some(one => one.value === value)) {
+            await pickCurrency($, value)
+          }
+        }}
+      />
     )
+  // The fee field: the plan's monthly fee as plain digits, typed once. Not on a phone.
+  const plan = now.plan
+  const shownFee = plan === undefined || !plan.is_set ? '' : String(plan.fee).replace(/\.0+$/, '')
+  const feeField =
+    plan === undefined || e.surface === 'mobile' ? null : (
+      <Input
+        key="fee"
+        label={plan.label}
+        placeholder={plan.placeholder}
+        value={shownFee}
+        submitLabel={plan.save}
+        onSubmit={(value: string) => {
+          void pickFee($, value, shownFee)
+        }}
+      />
+    )
+  // The currency's rate note: at the end of the note's line, or on a line of its own where there is no note.
+  const aboutNote = typeof now.about_note === 'string' ? now.about_note : ''
+  const rateNote = money === undefined || e.surface === 'mobile' ? '' : money.note
   const hairline = <Box width="100%" height={0.06} backgroundColor={HAIRLINE} />
   const sections = now.about !== undefined && now.about.length > 0 ? now.about : null
   const grid = sections?.filter(one => one.label !== '') ?? []
@@ -463,9 +496,15 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen:
       {loose.map(one => (
         <Text dimColor>{one.text}</Text>
       ))}
-      {typeof now.about_note === 'string' && now.about_note !== '' ? <Text dimColor>{now.about_note}</Text> : null}
+      {aboutNote === '' && rateNote === '' ? null : (
+        <Box columnGap={1} flexWrap="wrap">
+          {aboutNote === '' ? null : <Text dimColor>{aboutNote}</Text>}
+          {rateNote === '' ? null : <Text dimColor>{rateNote}</Text>}
+        </Box>
+      )}
       <Box justifyContent="space-between" alignItems="center" flexWrap="wrap" columnGap={2}>
-        {currency}
+        {currency ?? (feeField === null ? <Box /> : null)}
+        {feeField}
         <Link href={now.home} label={wordsOf.link} />
       </Box>
     </Box>
@@ -517,7 +556,7 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen:
       {isLiveOpen ? (
         <Box flexDirection="column" rowGap={0.08}>
           {hairline}
-          {await drawBoard($, e, seen.board, wordsOf.stale, true)}
+          {await drawBoard($, e, seen.board, wordsOf.stale, true, wordsOf.report)}
         </Box>
       ) : null}
     </Box>

@@ -5,7 +5,7 @@
 import type { EngineInterface, RenderInput, Timer } from 'claude-code'
 
 import type { Bar, BoardState, Column, Line, Tile, Tone } from '../types'
-import { askLive } from './ask'
+import { askLive, askValue } from './ask'
 import { bar as barSvg, headline, headlineWidth, icon, svgOf } from './art'
 import { hide, isHidden, isOpen, isConfirming, show, startDelay } from './state'
 
@@ -42,6 +42,29 @@ let isShown: boolean | null = null
 export const colorOf = (tone: Tone | undefined) => (tone === undefined ? COLORS.plain : (COLORS[tone] ?? COLORS.plain))
 
 export const shadeColor = (shade: number) => SHADES[shade] ?? SHADES[0]
+
+// The report button was pressed and the router has not answered yet: a second press does nothing.
+let isReporting = false
+
+// Asks the router to write and open the person's report, and shows what it said (or why it could not).
+async function pressReport($: EngineInterface) {
+  if (isReporting) {
+    return
+  }
+
+  isReporting = true
+
+  try {
+    const asked = await askValue($)
+    const text = asked.problem || asked.said
+
+    if (text) {
+      $.ui.toast(text)
+    }
+  } finally {
+    isReporting = false
+  }
+}
 
 const stopTimer = () => {
   timer?.cancel()
@@ -127,9 +150,9 @@ export async function toggleBoard($: EngineInterface) {
 
 // Draws the board from the router's last answer: grey, with the router's sentence under it, when the call
 // after that answer failed.
-export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'>, now: BoardState, stale: string, isRowForm = false) {
+export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'>, now: BoardState, stale: string, isRowForm = false, reportLabel?: string) {
   const table = $.ui.resolve(e)
-  const { Box, Text } = table
+  const { Box, Button, Text } = table
   const Svg = svgOf(table, e.surface)
   const board = now.answer?.board
   const isGrey = now.isStale
@@ -207,6 +230,8 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
 
   const { dash } = board
   const hasTotals = typeof board.totals === 'string' && board.totals !== ''
+  const value = typeof board.value === 'string' && board.value !== '' ? board.value : ''
+  const hasReport = typeof reportLabel === 'string' && reportLabel !== ''
   // A tile: a filled rounded block, the figure (with its arrow) over what it is.
   const tile = (one: Tile) =>
     isRowForm ? rowTile(one) : (
@@ -345,7 +370,15 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
 
   return (
     <Box flexDirection="column">
-      {board.head || board.spark ? (
+      {isRowForm ? (
+        // the head line: the head at the left and the note at the right, where the small chart used to be
+        board.head || board.note ? (
+          <Box justifyContent="space-between" flexWrap="wrap" columnGap={3}>
+            {board.head ? <Text dimColor>{board.head}</Text> : null}
+            {board.note ? <Text dimColor>{board.note}</Text> : null}
+          </Box>
+        ) : null
+      ) : board.head || board.spark ? (
         <Box columnGap={3} flexWrap="wrap">
           {board.head ? <Text dimColor>{board.head}</Text> : null}
           {board.spark ? <Text dimColor>{board.spark}</Text> : null}
@@ -363,11 +396,15 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
       {board.rows.filter(hasWords).map(draw)}
       {board.more && !isRowForm ? <Text dimColor>{board.more}</Text> : null}
       {dash === undefined && board.total && hasWords(board.total) ? draw(board.total) : null}
-      {isRowForm && (hasTotals || board.note) ? (
-        // one footer line: the totals at the left, the note at the right (it wraps on a narrow panel)
-        <Box justifyContent="space-between" flexWrap="wrap" columnGap={2}>
-          {hasTotals ? <Text dimColor>{board.totals}</Text> : null}
-          {board.note ? <Text dimColor>{board.note}</Text> : null}
+      {isRowForm && (value !== '' || hasTotals || hasReport) ? (
+        // one footer line: what the plan was worth (else the totals) at the left, the report button at the right
+        <Box justifyContent="space-between" flexWrap="wrap" columnGap={2} alignItems="center">
+          {value !== '' ? <Text dimColor>{value}</Text> : hasTotals ? <Text dimColor>{board.totals}</Text> : null}
+          {hasReport ? (
+            <Button key="report" dimColor onPress={() => pressReport($)}>
+              {reportLabel}
+            </Button>
+          ) : null}
         </Box>
       ) : null}
       {!isRowForm && hasTotals ? <Text dimColor>{board.totals}</Text> : null}

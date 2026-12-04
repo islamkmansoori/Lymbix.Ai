@@ -335,6 +335,50 @@
   },
   "state": ".claude/model-router-state.json",
   "keep_run_data_out_of_git": true,
+  "plan": {
+    "_about": "What you pay for your plan, so the board and the report can set it against what the plan's work was worth. Nothing here is fetched or guessed: type it once with `router.py plan 20 USD` (it is saved in your own machine rules file). name: your plan's name when Claude Code's own settings do not give it (they do, as oauthAccount.planDisplayName, which is the one key read from that file). fee: what you pay for one plan month, in currency (an ISO code of the rate table; empty means the currency in use when you typed it). cycle_day: 1 to 28, the day of the month your plan month starts (1 is the calendar month). label, placeholder, save, ask: the words of the little form. A value of the wrong kind is passed over. Every figure built from it is the same work at list prices: an estimate, not a bill.",
+    "name": "",
+    "fee": 0,
+    "currency": "",
+    "cycle_day": 1,
+    "label": "Plan fee a month:",
+    "placeholder": "what you pay, e.g. 20",
+    "save": "Save",
+    "ask": "Type what you pay a month to see what you got for it."
+  },
+  "simple": {
+      "_about": "The words of the plain receipt in `router.py value`, the report page and the board's plan line (\"In simple words\"). {name} is the name of the row; {used}, {saved}, {total}, {fee}, {more}, {diff}, {period} and {tail} are filled in by the router with figures already in your currency. A word of the wrong kind is passed over.",
+      "title": "In simple words",
+      "paid": "You paid",
+      "paid_small": "your plan, one month",
+      "used": "You used",
+      "used_small": "of tokens, at pay-per-token prices",
+      "saved": "{name} saved",
+      "saved_small": "of tokens",
+      "more": "Stronger models for harder work",
+      "total": "Total value you got",
+      "sum": "{used} used + {saved} saved = {total}",
+      "sentence": "This work would have used {total} of tokens. With {name} it used {used}. You saved {saved}.",
+      "sentence_more": "{name} gave harder tasks a stronger model. That used {more} more than your chat's own model would have.",
+      "sentence_none": "No work is known yet for this plan month.",
+      "plan_sentence": "So far {period} you have got {total} of work from your {fee} plan{tail}",
+      "plan_tail": ".",
+      "plan_tail_times": ": about {times} times what you paid.",
+      "period_now": "this plan month",
+      "period_since": "since {day}",
+      "bought_title": "If you had bought the tokens yourself",
+      "bought_without": "Without {name}",
+      "bought_with": "With {name}",
+      "bought_plan": "Your plan, a flat fee",
+      "bought_less": "So far, buying the tokens would have cost {diff} less than your plan. The plan month is not over.",
+      "bought_more": "Buying the tokens would have cost {diff} more than your plan.",
+      "note": "Amounts are what the tokens cost when bought one by one, at Anthropic's published prices. Your plan is a flat fee, so these are estimates, not a bill.",
+      "board_paid": "paid",
+      "board_used": "used",
+      "board_saved": "saved",
+      "board_more": "stronger models",
+      "board_total": "total value"
+  },
   "band": {
     "show": "row",
     "name": "Lymbix-AI",
@@ -346,7 +390,7 @@
       {"label": "Tested.", "icon": "flask", "text": "SWE-bench Verified pilot (Princeton, OpenAI): the same 20 of 21 bug fixes solved for 13% less."},
       {"label": "Private.", "icon": "lock", "text": "No tracking. {name} sends nothing anywhere on its own."}
     ],
-    "about_note_on": "Savings are estimates at list prices in your currency, not your bill. Today and month totals count this folder's chats.",
+    "about_note_on": "Estimates at list prices in your currency, not your bill.",
     "about_off": [
       {"label": "Off.", "icon": "pause", "text": "{name} is off in this folder: agents run on your main chat's model."},
       {"label": "Safe.", "icon": "shield", "text": "Your main chat is never changed. Its model is the one you pick (model picker or /model)."},
@@ -356,10 +400,11 @@
         "_about": "The row above the prompt box in Claude Code (the plugin draws it; see README, The switch). show: \"row\" (the shipped form: one full row that is always there: the name and On or Off, what is going on (Ready, Paused or the agents working), the saving, and the buttons; Claude Code draws its own frame and its line \"From the lymbix-ai plugin\" around it and a plugin cannot change that), \"compact\" (the form of 0.13.0 and 0.14.0: while the row is closed it is two small parts you can click (bubbles in the VS Code extension, buttons elsewhere), one that opens the row and one that opens the live board; Claude Code draws them in its own box, so this form is two lines tall), \"line\" (one small text line, not clickable; /routing opens the row with its switch, explanation and live board, and Close shuts it again), \"always\" (the row is always there), \"when_off\" (the row only while routing is off here) or \"never\" (no row). A missing value, or any other, means \"row\". name: the word in front of the On/Off picker, and the name every sentence of the row uses. about_on and about_off: the points of \"What is this?\" (a list of label and text; {name} is this name and {on} the picker's On choice; anything else here is passed over and the shipped list stands). about_note_on and about_note_off: the line under the points (a text; an empty text shows none). ticker: false takes the estimated figure out of the row (the live board keeps it). pulse: false stops all motion of the small row (a breathing dot while routing is on, a turning circle while agents work)."
   },
   "live": {
-    "_about": "The live board (`router.py live`, and under the row in Claude Code). count_types: helper types known to run on the chat's model when nothing routes them; only these get an estimate. cache: offsets and running totals, safe to delete. tick_seconds: how often an open board asks again while a helper is starting or working. reading_ms: the same while a long chat is still being read for the first time. after_start_ms: how long after a helper call begins the row asks once. pulse_ms: how long each step of the turning circle (agents working) lasts, in milliseconds. idle_pulse_ms: the same for the breathing dot (routing on, no agent working). max_rows: agent rows shown before \"+N earlier\" (only agents the router chose for are listed; the summary above counts them all). resend_seconds: a call that auto mode refused after the hook changed it, and that the caller sent again with the same values within this many seconds, is one agent, not two. bar_cells: how many cells wide the cost bar and the model bar are. shades: the colour number (1 to 3) of each model family in the model bar; a family not named here, and the group `other`, get 4. series_points and spark_points: totals kept, and how many of them the small chart draws. starting_seconds: how long a routed start may have no record before it reads \"no record\". max_seconds_per_call and chunk_bytes: one call reads a chat's records in pieces of this size for at most this long, then answers \"complete\": false and goes on in the next call. reply_ids: reply ids remembered per file, so a reply written twice counts once. sessions_kept: chats kept in the cache. settle_seconds: how long a finished helper's record has to be still before it is never read again (Claude Code marks a helper finished a moment before its last replies are written). quiet_seconds: a working helper silent for this long reads stopped, and the board stops asking for it. title_chars: the longest task title drawn. columns: the board's columns in order; width in characters; a column with min_columns is left out of a window narrower than that many columns. The shipped columns are title, model and status; the keys saved (the agent's estimated saving, width 13, align end) and tokens (its tokens, width 10, align end, min_columns 79) still work if you add them to your own rules. ledger: the file that keeps each chat's estimated saving by day, so the board can total today and this month for this folder (kept out of git like the cache; safe to delete). ledger_days: how many days of it are kept.",
+    "_about": "The live board (`router.py live`, and under the row in Claude Code). count_types: helper types known to run on the chat's model when nothing routes them; only these get an estimate. cache: offsets and running totals, safe to delete. tick_seconds: how often an open board asks again while a helper is starting or working. reading_ms: the same while a long chat is still being read for the first time. after_start_ms: how long after a helper call begins the row asks once. pulse_ms: how long each step of the turning circle (agents working) lasts, in milliseconds. idle_pulse_ms: the same for the breathing dot (routing on, no agent working). max_rows: agent rows shown before \"+N earlier\" (only agents the router chose for are listed; the summary above counts them all). resend_seconds: a call that auto mode refused after the hook changed it, and that the caller sent again with the same values within this many seconds, is one agent, not two. bar_cells: how many cells wide the cost bar and the model bar are. shades: the colour number (1 to 3) of each model family in the model bar; a family not named here, and the group `other`, get 4. series_points and spark_points: totals kept, and how many of them the small chart draws. starting_seconds: how long a routed start may have no record before it reads \"no record\". max_seconds_per_call and chunk_bytes: one call reads a chat's records in pieces of this size for at most this long, then answers \"complete\": false and goes on in the next call. reply_ids: reply ids remembered per file, so a reply written twice counts once. sessions_kept: chats kept in the cache. settle_seconds: how long a finished helper's record has to be still before it is never read again (Claude Code marks a helper finished a moment before its last replies are written). quiet_seconds: a working helper silent for this long reads stopped, and the board stops asking for it. title_chars: the longest task title drawn. columns: the board's columns in order; width in characters; a column with min_columns is left out of a window narrower than that many columns. The shipped columns are title, model and status; the keys saved (the agent's estimated saving, width 13, align end) and tokens (its tokens, width 10, align end, min_columns 79) still work if you add them to your own rules. ledger: the file that keeps each chat's estimated saving by day, so the board can total today and this month for this folder (kept out of git like the cache; safe to delete). ledger_days: how many days of it are kept. value_seconds: how long the sums over every folder\u0027s ledger (for the plan line of the board) are kept in the cache before they are added up again.",
     "cache": ".claude/model-router-live.json",
     "ledger": ".claude/model-router-ledger.json",
     "ledger_days": 62,
+    "value_seconds": 60,
     "count_types": [
       "general-purpose"
     ],
@@ -557,7 +602,7 @@
     "perplexity": "Perplexity: it has no rules file, hook, skills folder or command line that an outside program can use."
   },
   "currency": {
-    "_about": "Money is shown in your own currency; the numbers behind it stay US dollars, and so do model prices, `report` and `share` (the anonymous post that is added up in public). code: `auto` (the router reads your region from this machine's language and region setting, once per run and with no program started and nothing written, and uses that country's currency; an unknown country gives US dollars) or an ISO code from `rates`. `router.py currency AED` saves your choice in your own machine-wide rules file; `router.py currency` shows what is in use. rates: units of currency per 1 US dollar (label is the short name of the source, shown beside the rate). They are shipped with a date (`as_of`), come from `source` and are approximate: the router never fetches rates, because nothing is sent anywhere. After `stale_days` days the screen says they are old. To use your own rate, or a currency that is not listed, set `currency.rates.<CODE>` (for example {\"currency\": {\"rates\": {\"AED\": 3.6725}}}) in your rules file, `.claude/model-router.json` or the machine file; one rate can be added or changed without the whole table. names and symbols: how a currency is labelled (a code without a symbol is written in front of the figure, for example AED 678.54). zero_decimals: currencies shown without cents. countries: ISO country code to currency, used by `auto`. A region of US is weak (many machines default to en_US), unless it comes from an explicit macOS region override; when it is US, or none is found, and this machine's time zone (read from the system, nothing else) names another country listed in `timezones` (zone name to country code), that country wins. Budget limits (`budget`) stay in US dollars; the `budget` screen shows both.",
+    "_about": "Money is shown in your own currency; the numbers behind it stay US dollars, and so do model prices, `report` and `share` (the anonymous post that is added up in public). code: `auto` (the router reads your region from this machine's language and region setting, once per run and with no program started and nothing written, and uses that country's currency; an unknown country gives US dollars) or an ISO code from `rates`. `router.py currency AED` saves your choice in your own machine-wide rules file; `router.py currency` shows what is in use. rates: units of currency per 1 US dollar (label is the short name of the source, shown beside the rate). They are shipped with a date (`as_of`), come from `source` and are approximate: the router never fetches rates, because nothing is sent anywhere. After `stale_days` days the screen says they are old. To use your own rate, or a currency that is not listed, set `currency.rates.<CODE>` (for example {\"currency\": {\"rates\": {\"AED\": 3.6725}}}) in your rules file, `.claude/model-router.json` or the machine file; one rate can be added or changed without the whole table. names and symbols: how a currency is labelled (a code without a symbol is written in front of the figure, for example AED 678.54). zero_decimals: currencies shown without cents. countries: ISO country code to currency, used by `auto`. A region of US is weak (many machines default to en_US), unless it comes from an explicit macOS region override; when it is US, or none is found, and this machine's time zone (read from the system, nothing else) names another country listed in `timezones` (zone name to country code), that country wins. Budget limits (`budget`) stay in US dollars; the `budget` screen shows both. grouping: how a currency groups its digits (`indian` gives 1,02,402.13: the last three digits, then pairs; any other currency keeps groups of three). whole_from: on the screens a person glances at (the row, the board's tiles and lines, the plan figures) an amount of this much or more, in the currency shown, is written without decimals.",
     "code": "auto",
     "as_of": "2026-12-01",
     "source": "ECB euro foreign exchange reference rates, read through api.frankfurter.dev on 2 Dec 2026 (the ECB's USD-based table; units per 1 US dollar). AED, SAR, QAR, BHD and OMR are fixed pegs to the US dollar set by their central banks.",
@@ -649,6 +694,8 @@
       "PHP": "₱",
       "BRL": "R$"
     },
+    "grouping": {"INR": "indian"},
+    "whole_from": 100,
     "zero_decimals": [
       "JPY",
       "KRW",

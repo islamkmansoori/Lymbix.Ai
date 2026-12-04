@@ -204,6 +204,10 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     newWords: false, // the words of the `row` form, as the router of 0.15.0 sends them
     routingExtra: {} as Record<string, unknown>, // more fields of the routing answer (the `row` form's)
     liveExtra: {} as Record<string, unknown>, // more fields of the live answer
+    limits: [] as { kind: string; percentUsed: number; resetsAt?: string }[], // the plan's windows, as the engine has them
+    feeAnswer: { ok: true, said: 'Plan fee kept.', problem: '' } as Record<string, unknown>, // what `plan` answers
+    valueAnswer: { ok: true, said: 'Your report is open.', problem: '' } as Record<string, unknown>, // what `value` answers
+    valueMs: 0, // how long `value` takes
     pulse: null as { lines: string[]; ms: number; for_ms: number } | null,
     rowChips: null as unknown, // the same, as the row's own answer sends them
     chips: null as unknown, // the small row's buttons and marks, as the board sends them (none: left out)
@@ -252,6 +256,7 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
             show: 'Show',
             hidden: 'Lymbix-AI is hidden',
             mode: 'Mode',
+            report: 'My report',
           }
         : {}),
     },
@@ -297,6 +302,14 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
 
     return { result: { status: 'completed' } }
   })
+  const toasts: string[] = []
+
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('session.usage', () => ({ value: { startedAt: 0, context: { percent: 0 }, rateLimits: world.limits, cost: undefined } }) as never)
   on('ui.status', (_, e) => {
     statuses.push(e.text)
 
@@ -327,6 +340,18 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
       return { value: ran(127, '') }
     }
 
+    if (args[0] === 'plan') {
+      return { value: ran(world.feeAnswer.ok === false ? 1 : 0, JSON.stringify(world.feeAnswer)) }
+    }
+
+    if (args[0] === 'value') {
+      if (world.valueMs > 0) {
+        await clock.sleep(world.valueMs)
+      }
+
+      return { value: ran(0, JSON.stringify(world.valueAnswer)) }
+    }
+
     if (args[0] === 'live' && world.liveError !== '') {
       return { value: ran(2, args.includes('--json') ? JSON.stringify({ error: world.liveError }) : world.liveError) }
     }
@@ -343,7 +368,7 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
   // How many times the router was asked for the board.
   const asked = () => calls.filter(c => c.join(' ') === ASK).length
 
-  return { calls, clock, world, asked, statuses }
+  return { calls, clock, world, asked, statuses, toasts }
 }
 
 test('Live opens the board under the row and closes the explainer; before any helper it says so', async ($, on) => {
@@ -1751,6 +1776,8 @@ const walk = async (ui: Walker) =>
         ? [`button:${one.props.key ?? one.key}`]
         : one.type === 'Select'
           ? [`select:${one.props.key ?? one.key}`]
+          : one.type === 'Input'
+            ? [`input:${one.props.key ?? one.key}`]
           : one.type === 'Link'
             ? ['link']
             : one.type === 'Text' && one.text !== undefined && one.text !== ''
@@ -2031,7 +2058,7 @@ test('row form, Live: a hairline, the head, three equal tiles (a picture on VS C
     }
 
     // head, tiles, bars, gap, rows, earlier, totals, note
-    const order = [HEAD, 'est. $0.30 of $0.61', 'Write the tests', 'Today est.', 'est. = the same tokens'].map(at)
+    const order = [HEAD, 'est. = the same tokens', 'est. $0.30 of $0.61', 'Write the tests', 'Today est.'].map(at)
 
     // no "+N earlier" line in this form; the totals (left) and the note (right) are one footer line
     expect(at('+2 earlier'), surface).toBe(-1)
@@ -2040,7 +2067,8 @@ test('row form, Live: a hairline, the head, three equal tiles (a picture on VS C
     const last = footer[footer.length - 1]
 
     expect(last, surface).toBeDefined()
-    expect(order[3], surface).toBe(order[4]! - 1)
+    expect(order[1]! - order[0]!, surface).toBe(1) // the note stands right after the head, on the head line
+    expect(list.slice(order[4]!, order[4]! + 2), surface).toEqual([expect.stringContaining('Today est.'), 'button:report']) // the footer: totals, report
     expect((await ui.find({ type: 'Text', text: TOTALS }))?.props.dimColor, surface).toBe(true)
     expect((await ui.find({ type: 'Text', text: NOTE }))?.props.dimColor, surface).toBe(true)
     expect(cards.every(one => one.props.paddingTop === 0.1 && one.props.paddingBottom === 0.1), surface).toBe(true)
@@ -2168,4 +2196,238 @@ test('art: the pulse icon, a words picture and a headline picture', () => {
   expect(headline('0% saved', 'plain')).toContain('height="24"')
   expect(headline('0% saved', 'plain')).not.toContain('font-family')
   expect(headline('', 'plain')).toContain('width="8"')
+})
+
+// ---- the plan's fee field, the rate note's new place, the value line and the report button ----
+
+const PLAN = {
+  name: 'Max 20x',
+  name_from: 'config',
+  fee: 23999,
+  currency: 'INR',
+  is_set: true,
+  fee_text: '₹23,999.00',
+  cycle_day: 1,
+  label: 'Plan fee:',
+  placeholder: 'Type your monthly fee',
+  save: 'Save',
+  ask: '',
+}
+const VALUE = 'This plan month: paid ₹23,999.00 · work est. ₹4,10,220.50 · Lymbix-AI added est. ₹17,091.23'
+const RATE_NOTE = 'US$1 = INR 92.50'
+const NOTE_TEXT = 'Nothing leaves your machine.'
+
+test('settings row: the currency list, the fee field, then the link; the rate note ends the note line; no field on a phone', async ($, on) => {
+  const { world } = rowEngine(on)
+
+  world.routingExtra = { ...world.routingExtra, plan: PLAN }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'help' })
+
+    const list = await walk(ui)
+    const tail = list.slice(list.indexOf(`text:${NOTE_TEXT}`))
+
+    expect(tail, surface).toEqual(
+      surface === 'mobile'
+        ? [`text:${NOTE_TEXT}`, 'link']
+        : [`text:${NOTE_TEXT}`, `text:${RATE_NOTE}`, 'select:currency', 'input:fee', 'link'],
+    )
+
+    const field = await ui.find({ type: 'Input', key: 'fee' })
+
+    if (surface === 'mobile') {
+      expect(field, surface).toBeUndefined()
+    } else {
+      expect([field?.props.label, field?.props.placeholder, field?.props.value, field?.props.submitLabel], surface).toEqual([
+        'Plan fee:',
+        'Type your monthly fee',
+        '23999',
+        'Save',
+      ])
+      expect((await ui.find({ type: 'Text', text: RATE_NOTE }))?.props.dimColor, surface).toBe(true)
+    }
+
+    await ui.press({ key: 'help' })
+    await ui.unmount()
+  }
+})
+
+test('settings row: without a plan the field is not drawn; a fee not set is empty, a fee with a fraction stays; no note, the rate note stands alone', async ($, on) => {
+  const { world, clock } = rowEngine(on)
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'help' })
+  expect((await walk(ui)).slice(-2)).toEqual(['select:currency', 'link'])
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+
+  world.routingExtra = { ...world.routingExtra, plan: { ...PLAN, is_set: false, fee: 0, ask: 'Type it once.' }, about_note: '' }
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect((await ui.find({ type: 'Input', key: 'fee' }))?.props.value).toBe('')
+  expect(await ui.find({ type: 'Text', text: 'Type it once.' })).toBeUndefined() // nothing more is drawn for it
+  expect(await ui.find({ type: 'Text', text: RATE_NOTE })).toBeDefined() // on a line of its own
+
+  world.routingExtra = { ...world.routingExtra, plan: { ...PLAN, fee: 1500.5 } }
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect((await ui.find({ type: 'Input', key: 'fee' }))?.props.value).toBe('1500.5')
+  await ui.unmount()
+})
+
+test('fee submit: asks `plan <fee> --json`, toasts, draws again; empty and unchanged values ask nothing; a refused fee toasts why', async ($, on) => {
+  const { calls, toasts, world, clock } = rowEngine(on)
+
+  world.routingExtra = { ...world.routingExtra, plan: PLAN }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  const plans = () => calls.filter(c => c[0] === 'plan')
+
+  await ui.press({ key: 'help' })
+  await ui.input({ key: 'fee', text: '' })
+  await ui.input({ key: 'fee', text: '   ' })
+  await ui.input({ key: 'fee', text: '23999' }) // the one shown
+  await clock.settle()
+  expect(plans()).toEqual([])
+
+  const before = calls.filter(c => c[0] === 'live').length
+
+  await ui.input({ key: 'fee', text: '25000' })
+  await clock.settle()
+  expect(plans()).toEqual([['plan', '25000', '--json']])
+  expect(toasts).toEqual(['Plan fee kept.'])
+  expect(calls.filter(c => c[0] === 'live').length).toBeGreaterThan(before) // the row asked again
+
+  world.feeAnswer = { ok: false, said: '', problem: 'That is not a fee.' }
+  await ui.input({ key: 'fee', text: 'lots' })
+  await clock.settle()
+  expect(plans().pop()).toEqual(['plan', 'lots', '--json'])
+  expect(toasts.pop()).toBe('That is not a fee.')
+  expect((await ui.find({ type: 'Input', key: 'fee' }))?.props.value).toBe('23999') // the old value stays
+  await ui.unmount()
+})
+
+test('footer: the value line at the left (else the totals), the report button at the right; the note is on the head line', async ($, on) => {
+  const { world } = rowEngine(on, 'three')
+
+  world.tweak = board => ({ ...withDash(DASH)(board), totals: TOTALS, value: VALUE })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+
+    const list = await walk(ui)
+    const at = (word: string) => list.findIndex(one => one.includes(word))
+    const button = await ui.find({ type: 'Button', key: 'report' })
+
+    expect([button?.text, button?.props.dimColor], surface).toEqual(['My report', true])
+    expect(list.slice(at(VALUE), at(VALUE) + 2), surface).toEqual([`text:${VALUE}`, 'button:report'])
+    expect(list.slice(at(HEAD), at(HEAD) + 2), surface).toEqual([`text:${HEAD}`, `text:${NOTE}`]) // the note is on the head line
+    expect(list.filter(one => one === `text:${NOTE}`).length, surface).toBe(1)
+    expect(at(TOTALS), surface).toBe(-1) // the value line takes the totals' place
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+
+  world.tweak = board => ({ ...withDash(DASH)(board), totals: TOTALS, value: '' })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await $.command.run({ command: 'routing', args: 'live', ...TYPED })
+  expect((await walk(ui)).some(one => one.includes(TOTALS))).toBe(true)
+  await ui.unmount()
+})
+
+test('report: runs `value --html --open --json` with the plan windows when the engine has them, toasts, and a second press waits', async ($, on) => {
+  const { calls, toasts, world, clock } = rowEngine(on, 'three')
+
+  world.tweak = board => ({ ...withDash(DASH)(board), value: VALUE })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'live' })
+
+  // no windows
+  await ui.press({ key: 'report' })
+  await clock.settle()
+  expect(calls.filter(c => c[0] === 'value')).toEqual([['value', '--html', '--open', '--json']])
+  expect(toasts.pop()).toBe('Your report is open.')
+
+  // the engine has both windows
+  world.limits = [
+    { kind: 'five_hour', percentUsed: 12, resetsAt: '2026-12-02T15:00:00Z' },
+    { kind: 'seven_day', percentUsed: 41.5, resetsAt: '2026-12-07T00:00:00Z' },
+  ]
+  await ui.press({ key: 'report' })
+  await clock.settle()
+  expect(calls.filter(c => c[0] === 'value').pop()).toEqual([
+    'value', '--html', '--open', '--json',
+    '--week-used', '41.5', '--week-resets', '2026-12-07T00:00:00Z',
+    '--five-hour-used', '12', '--five-hour-resets', '2026-12-02T15:00:00Z',
+  ])
+  toasts.length = 0
+
+  // a problem is toasted; a press while one is running does nothing
+  world.valueAnswer = { ok: false, said: '', problem: 'The report could not be opened.' }
+  world.valueMs = 500
+
+  const count = calls.filter(c => c[0] === 'value').length
+
+  const presses = [ui.press({ key: 'report' }), ui.press({ key: 'report' })]
+
+  await clock.settle()
+  await clock.advance(600)
+  await Promise.all(presses)
+  await clock.settle()
+  expect(calls.filter(c => c[0] === 'value').length).toBe(count + 1)
+  expect(toasts).toEqual(['The report could not be opened.'])
+  await ui.unmount()
+})
+
+test('an older router (no plan, no value, no report): the row draws as in 0.15.0', async ($, on) => {
+  const { world } = rowEngine(on, 'three')
+
+  world.newWords = false
+  world.routingExtra = { ...world.routingExtra }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'help' })
+    expect(await ui.find({ type: 'Input' }), surface).toBeUndefined()
+    await ui.press({ key: 'live' })
+    expect(await ui.find({ type: 'Button', key: 'report' }), surface).toBeUndefined()
+    await ui.press({ key: 'live' })
+    await ui.unmount()
+  }
+})
+
+test('malformed plan, value and report are dropped one by one', async ($, on) => {
+  const { world } = rowEngine(on, 'three')
+
+  world.routingExtra = { ...world.routingExtra, plan: { ...PLAN, fee: 'many' } }
+  world.tweak = board => ({ ...withDash(DASH)(board), value: 7, totals: TOTALS })
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await ui.press({ key: 'help' })
+  expect(await ui.find({ type: 'Input' })).toBeUndefined() // the plan alone is gone
+  expect(await ui.find({ type: 'Text', text: NOTE_TEXT })).toBeDefined()
+  expect((await ui.find({ type: 'Select', key: 'currency' }))?.props.value).toBe('auto')
+  await ui.press({ key: 'live' })
+  expect(await ui.find({ type: 'Text', text: TOTALS })).toBeDefined() // `value` dropped: the totals stand
+  expect(await ui.find({ type: 'Text', text: /^7$/ })).toBeUndefined()
+  await ui.unmount()
 })

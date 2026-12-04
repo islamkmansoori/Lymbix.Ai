@@ -115,7 +115,7 @@ def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, 
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -2795,7 +2795,7 @@ def routing_words(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
                       "link": "GitHub", "on": "On", "off": "Off", "close": "Close", "broken": f"{name} is not working.",
                       "stale": "The board could not be updated. /routing says why.",
                       "on_short": "On", "off_short": "Off", "ready": "Ready", "paused": "Paused", "show": "Show",
-                      "hidden": f"{name} hidden", "mode": "Change",
+                      "hidden": f"{name} hidden", "mode": "Change", "report": "My report",
                       "usage": "Use /routing, /routing on, /routing off, /routing help, /routing live or /routing close."},
             "line": status_line(on, None),
             "explain": explain_lines(st, cfg), "about": about_items(st, cfg), "about_note": about_note(st, cfg),
@@ -2882,7 +2882,7 @@ def routing_answer(st: Dict[str, Any], cfg: Dict[str, Any], said: str = "", ok: 
     return {**st, "value": words["value"], "choices": words["choices"], "flip": words["flip"], "words": words["words"],
             "explain": words["explain"], "about": words["about"], "about_note": words["about_note"],
             "activity": words["activity"], "figure": words["figure"], "line": words["line"], "chips": routing_chips(st), "said": said, "timing": words["timing"], "ok": ok,
-            "problem": problem, "currency": currency_block(cfg)}
+            "problem": problem, "currency": currency_block(cfg), "plan": plan_block(cfg)}
 
 
 def status(cwd: pathlib.Path, cfg: Dict[str, Any], env: Optional[Dict[str, str]] = None,
@@ -3434,7 +3434,10 @@ def currency_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
             "names": table("names"), "countries": table("countries"), "as_of": str(cur.get("as_of") or ""),
             "source": str(cur.get("source") or ""), "label": str(cur.get("label") or "list rates"),
             "stale_days": cur.get("stale_days") if isinstance(cur.get("stale_days"), (int, float)) else 120,
-            "zero": [str(z).upper() for z in zero] if isinstance(zero, list) else []}
+            "zero": [str(z).upper() for z in zero] if isinstance(zero, list) else [],
+            "grouping": {k: v.lower() for k, v in table("grouping").items() if isinstance(v, str)},
+            "whole_from": cur["whole_from"] if isinstance(cur.get("whole_from"), (int, float))
+            and not isinstance(cur.get("whole_from"), bool) and cur["whole_from"] > 0 else 100}
 
 
 def currency_used(cfg: Dict[str, Any], region: Optional[str] = None) -> Tuple[str, str, str]:
@@ -3456,13 +3459,39 @@ def _symbol(r: Dict[str, Any], code: str, us: bool = False) -> str:
     return str(sym) if sym else code + " "
 
 
+def group_digits(whole: str, style: str = "") -> str:
+    """The digits of a whole number in groups: threes (`1,234,567`), or the Indian way (`12,34,567`: the last three
+    digits, then pairs)."""
+    if style == "indian" and len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        pairs = []
+        while len(head) > 2:
+            pairs.insert(0, head[-2:])
+            head = head[:-2]
+        return ",".join(([head] if head else []) + pairs + [tail])
+    return f"{int(whole):,}" if whole.isdigit() else whole
+
+
+def fmt_units(v: float, code: str, r: Dict[str, Any], dec: int, signed: bool = False, us: bool = False) -> str:
+    """A figure already in the currency's own units: the sign, the symbol, the digits grouped the way the currency
+    groups them (`currency.grouping`), `dec` decimals."""
+    v = round(float(v), dec)
+    sign = "+" if signed and v > 0 else "-" if v < 0 else ""
+    text = f"{abs(v):.{dec}f}"
+    whole, _, frac = text.partition(".")
+    grouped = group_digits(whole, (r.get("grouping") or {}).get(code, "")) + ("." + frac if frac else "")
+    return f"{sign}{_symbol(r, code, us)}{grouped}"
+
+
 def fmt_money(usd: float, cfg: Optional[Dict[str, Any]] = None, signed: bool = False, code: Optional[str] = None,
-              us: bool = False) -> str:
+              us: bool = False, short: bool = False) -> str:
     """One figure in the user's currency: converted at the rate in the rules, the symbol (or the ISO code and a space)
-    before it, two decimals (none for `zero_decimals`), thousands separators, the sign before the symbol. With no
-    `cfg` it is US dollars. `signed` writes a plus on a gain; `us` writes US dollars as US$."""
+    before it, two decimals (none for `zero_decimals`), digits grouped as the currency groups them (threes; the
+    Indian way for INR), the sign before the symbol. With no `cfg` it is US dollars. `signed` writes a plus on a
+    gain; `us` writes US dollars as US$; `short` leaves the decimals off an amount of `currency.whole_from` (100) or
+    more, for the screens a person glances at."""
     if cfg is None and code is None:
-        r = {"rates": {"USD": 1.0}, "symbols": {"USD": "$"}, "zero": []}
+        r = {"rates": {"USD": 1.0}, "symbols": {"USD": "$"}, "zero": [], "grouping": {}, "whole_from": 100}
         code = "USD"
     else:
         r = currency_rules(cfg or {})
@@ -3471,9 +3500,10 @@ def fmt_money(usd: float, cfg: Optional[Dict[str, Any]] = None, signed: bool = F
             code = currency_used(cfg or {})[1]
     rate = r["rates"].get(code, 1.0)
     dec = 0 if code in r["zero"] else 2
-    v = round(float(usd) * rate, dec)
-    sign = "+" if signed and v > 0 else "-" if v < 0 else ""
-    return f"{sign}{_symbol(r, code, us)}{abs(v):,.{dec}f}"
+    v = float(usd) * rate
+    if short and round(abs(v), dec) >= r["whole_from"]:
+        dec = 0
+    return fmt_units(v, code, r, dec, signed, us)
 
 
 def fmt_rate(rate: float, cfg: Dict[str, Any], code: str) -> str:
@@ -3880,8 +3910,14 @@ def _live_state(cwd: pathlib.Path, cfg: Dict[str, Any], session: str, transcript
         try:
             first = not cache.exists()
             cache.parent.mkdir(parents=True, exist_ok=True)
-            write_atomic(cache, json.dumps({"live": LIVE_FORMAT, "sessions": {k: kept[k] for k in newest}},
-                                           separators=(",", ":")).encode("utf-8"))
+            body: Dict[str, Any] = {"live": LIVE_FORMAT, "sessions": {k: kept[k] for k in newest}}
+            try:
+                prior = json.loads(cache.read_text(encoding="utf-8")).get("value")
+                if isinstance(prior, dict):
+                    body["value"] = prior            # the plan sums kept beside the chats (see `value_cached`)
+            except (OSError, ValueError, AttributeError):
+                pass
+            write_atomic(cache, json.dumps(body, separators=(",", ":")).encode("utf-8"))
             if first and cfg.get("keep_run_data_out_of_git", True):
                 keep_out_of_git(cwd, [cache.name])
         except OSError:
@@ -3889,6 +3925,8 @@ def _live_state(cwd: pathlib.Path, cfg: Dict[str, Any], session: str, transcript
 
     out["complete"] = complete
     if complete:                             # until everything is read, any figure would be a part of the truth
+        out["chat_usd"] = round(_sum_models(st["main"].get("models") or {}, cfg)["cost"]
+                                + sum(_sum_models((a or {}).get("models") or {}, cfg)["cost"] for a in st["agents"].values()), 4)
         last = st["main"].get("last") or {}
         out["rows"] = extra
         out["numbers"] = {"main": {"model": last.get("model"), "effort": last.get("effort")}, "tasks": tasks,
@@ -4001,10 +4039,10 @@ def live_dash(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
     if some and cents > 0:
         move = total["move"]
         saved_tile: Dict[str, Any] = {
-            "value": percent_saved(saved, total["baseline_usd"]), "label": "est. " + fmt_money(saved, cfg), "tone": "good",
+            "value": percent_saved(saved, total["baseline_usd"]), "label": "est. " + fmt_money(saved, cfg, short=True), "tone": "good",
             "arrow": LIVE_ARROWS[move], "arrow_tone": LIVE_TONES[move]}
     elif some and cents < 0:
-        saved_tile = {"value": "est. " + fmt_money(-saved, cfg) + " more", "label": harder_words(stronger_count(tasks)),
+        saved_tile = {"value": "est. " + fmt_money(-saved, cfg, short=True) + " more", "label": harder_words(stronger_count(tasks)),
                       "tone": "plain"}
     elif some:
         saved_tile = {"value": "same cost", "label": "as on your chat's model", "tone": "plain"}
@@ -4039,9 +4077,9 @@ def live_dash(st: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
             first = _split_cells(cells, base, spent)
             pieces = [{"cells": first, "shade": 0}, {"cells": cells - first, "shade": 6}]
         cost = {"title": "Cost", "pieces": [p for p in pieces if p["cells"] > 0],
-                "text": (f"est. {fmt_money(spent, cfg)}, the same as on {model_label(main, None, cfg) or 'your chat'}"
+                "text": (f"est. {fmt_money(spent, cfg, short=True)}, the same as on {model_label(main, None, cfg) or 'your chat'}"
                          if round(spent, 2) == round(base, 2) else
-                         f"est. {fmt_money(spent, cfg)} instead of {fmt_money(base, cfg)} on {model_label(main, None, cfg) or 'your chat'}"),
+                         f"est. {fmt_money(spent, cfg, short=True)} instead of {fmt_money(base, cfg, short=True)} on {model_label(main, None, cfg) or 'your chat'}"),
                 "key": []}
 
     mix = None
@@ -4084,7 +4122,7 @@ def live_board(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any],
         "head": head, "spark": "", "columns": [dict(c) for c in lv["columns"]], "rows": [], "more": "",
         "total": {"mark": "", "title": "", "model": "", "tokens": "", "saved": "", "tone": "plain", "arrow": "",
                   "arrow_tone": "plain"},
-        "note": "", "empty": "", "totals": ""}
+        "note": "", "empty": "", "totals": "", "value": ""}
     if not st["complete"]:
         board["empty"] = "Reading this chat's records (first time only)."
     elif not tasks:
@@ -4133,7 +4171,9 @@ def live_board(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any],
         board["currency_note"] = (f"Shown in {blk['symbol'].strip()} at US$1 = {fmt_rate(blk['rate'], cfg, blk['shown'])} "
                                   f"({'your own rate' if own else _date_words(blk['as_of'])}).")
     board["dash"] = live_dash(st, cfg)
-    board["totals"] = totals_line(num.get("periods"), cfg, datetime.date.fromtimestamp(time.time() if now is None else now))
+    today_ = datetime.date.fromtimestamp(time.time() if now is None else now)
+    board["totals"] = totals_line(num.get("periods"), cfg, today_)
+    board["value"] = value_line(num.get("value"), cfg, today_)
     return board
 
 
@@ -4155,8 +4195,8 @@ def live_ticker(st: Dict[str, Any], cfg: Dict[str, Any], routing: Dict[str, Any]
         return zero
     if cents > 0:
         return {"text": percent_saved(saved, total["baseline_usd"]), "tone": "good", "arrow": LIVE_ARROWS[total["move"]],
-                "arrow_tone": LIVE_TONES[total["move"]], "estimate": True, "detail": "est. " + fmt_money(saved, cfg)}
-    return {"text": "est. " + fmt_money(-saved, cfg) + " more", "tone": "plain", "arrow": "", "arrow_tone": "plain",
+                "arrow_tone": LIVE_TONES[total["move"]], "estimate": True, "detail": "est. " + fmt_money(saved, cfg, short=True)}
+    return {"text": "est. " + fmt_money(-saved, cfg, short=True) + " more", "tone": "plain", "arrow": "", "arrow_tone": "plain",
             "estimate": True, "detail": harder_words(stronger_count(st["numbers"]["tasks"]))}
 
 
@@ -4180,9 +4220,9 @@ def live_lines(board: Dict[str, Any]) -> List[str]:
     return out + [line(board["total"]), (board["note"] + " " + board.get("currency_note", "")).rstrip()]
 
 
-def _est_money(usd: float, cfg: Dict[str, Any]) -> str:
+def _est_money(usd: float, cfg: Dict[str, Any], short: bool = False) -> str:
     """A sum as the totals line writes it: `est. $1.00`, or `est. $1.00 more` below zero."""
-    return "est. " + (fmt_money(-usd, cfg) + " more" if round(usd, 2) < 0 else fmt_money(usd, cfg))
+    return "est. " + (fmt_money(-usd, cfg, short=short) + " more" if round(usd, 2) < 0 else fmt_money(usd, cfg, short=short))
 
 
 def totals_line(periods: Any, cfg: Dict[str, Any], today: datetime.date) -> str:
@@ -4194,8 +4234,8 @@ def totals_line(periods: Any, cfg: Dict[str, Any], today: datetime.date) -> str:
         since = datetime.date.fromisoformat(str(periods.get("since") or ""))
         month_word = (f"Since {since.day} {MONTHS[since.month - 1]}"
                       if (since.year, since.month) == (today.year, today.month) and since.day != 1 else "This month")
-        return (f"Today {_est_money(float(periods['today']['saved_usd']), cfg)} {DOT} "
-                f"{month_word} {_est_money(float(periods['month']['saved_usd']), cfg)} (this folder)")
+        return (f"Today {_est_money(float(periods['today']['saved_usd']), cfg, True)} {DOT} "
+                f"{month_word} {_est_money(float(periods['month']['saved_usd']), cfg, True)} (this folder)")
     except (KeyError, TypeError, ValueError):
         return ""
 
@@ -4223,10 +4263,13 @@ def _ledger_read(path: pathlib.Path) -> Optional[Dict[str, Any]]:
             except (ValueError, TypeError):
                 continue
             if isinstance(b, dict) and num(b.get("saved_usd")) and num(b.get("baseline_usd")) and isinstance(b.get("agents"), int):
-                kept[day] = {"saved_usd": b["saved_usd"], "baseline_usd": b["baseline_usd"], "agents": b["agents"]}
+                kept[day] = {"saved_usd": b["saved_usd"], "baseline_usd": b["baseline_usd"], "agents": b["agents"],
+                             "chat_usd": b["chat_usd"] if num(b.get("chat_usd")) else 0.0}   # older entries: not known
         if kept:
             clean[str(sid)] = kept
-    return {"format": 1, "since": data["since"], "sessions": clean}
+    seen = data.get("seen") if isinstance(data.get("seen"), dict) else {}
+    return {"format": 1, "since": data["since"], "sessions": clean,
+            "seen": {str(k): v for k, v in seen.items() if num(v)}}
 
 
 def ledger_periods(cwd: pathlib.Path, cfg: Dict[str, Any], st: Dict[str, Any], now: float) -> Optional[Dict[str, Any]]:
@@ -4241,7 +4284,7 @@ def ledger_periods(cwd: pathlib.Path, cfg: Dict[str, Any], st: Dict[str, Any], n
     lv = live_rules(cfg)
     path = cwd / lv["ledger"]
     today = datetime.date.fromtimestamp(now)
-    led = _ledger_read(path) or {"format": 1, "since": today.isoformat(), "sessions": {}}
+    led = _ledger_read(path) or {"format": 1, "since": today.isoformat(), "sessions": {}, "seen": {}}
     before = json.dumps(led, sort_keys=True)
     mine: Dict[str, Dict[str, Any]] = {}
     for t in st["numbers"]["tasks"]:
@@ -4252,8 +4295,22 @@ def ledger_periods(cwd: pathlib.Path, cfg: Dict[str, Any], st: Dict[str, Any], n
         b["saved_usd"] = round(b["saved_usd"] + t["saved_usd"], 4)
         b["baseline_usd"] = round(b["baseline_usd"] + (t["baseline_usd"] or 0.0), 4)
         b["agents"] += 1
-    if mine:
-        led["sessions"][session] = mine
+    old = led["sessions"].get(session) or {}
+    entry: Dict[str, Dict[str, Any]] = {}
+    for day in set(old) | set(mine):          # the chat's whole work (`chat_usd`) is kept; the agents' part is rebuilt
+        b = dict(mine.get(day) or {"saved_usd": 0.0, "baseline_usd": 0.0, "agents": 0})
+        b["chat_usd"] = float((old.get(day) or {}).get("chat_usd") or 0.0)
+        entry[day] = b
+    total_now = st.get("chat_usd")           # what the chat's replies and every agent cost so far, at list prices
+    if isinstance(total_now, (int, float)) and not isinstance(total_now, bool):
+        grown = round(float(total_now) - float(led["seen"].get(session) or 0.0), 4)
+        if grown > 0:                         # only the growth since the last update goes on today: never counted twice
+            b = entry.setdefault(today.isoformat(), {"saved_usd": 0.0, "baseline_usd": 0.0, "agents": 0, "chat_usd": 0.0})
+            b["chat_usd"] = round(b["chat_usd"] + grown, 4)
+        if grown > 0:
+            led["seen"][session] = round(float(total_now), 4)
+    if any(b["chat_usd"] or b["agents"] for b in entry.values()):
+        led["sessions"][session] = entry
     else:
         led["sessions"].pop(session, None)
     cutoff = (today - datetime.timedelta(days=max(1, int(lv["ledger_days"])))).isoformat()
@@ -4285,6 +4342,624 @@ def ledger_periods(cwd: pathlib.Path, cfg: Dict[str, Any], st: Dict[str, Any], n
             "since": led["since"]}
 
 
+# ---- what the plan cost and what its work was worth -----------------------------------------------------------
+# The fee is never fetched or guessed: the person types it once (`plan FEE`). The plan's NAME is read from Claude
+# Code's own settings file, one key only (`oauthAccount.planDisplayName`), read-only; nothing else of that file is
+# kept or printed. Every figure is the same work at list prices: an estimate, not a bill.
+
+PLAN_WORDS = {"label": "Plan fee a month:", "placeholder": "what you pay, e.g. 20", "save": "Save",
+              "ask": "Type what you pay a month to see what you got for it."}
+ESTIMATE_LINE = "Estimates at list prices, not a bill. Do not use for accounting."
+
+
+def claude_config_file(env: Optional[Dict[str, str]] = None, home: Optional[pathlib.Path] = None) -> pathlib.Path:
+    """Claude Code's own settings file: `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`."""
+    env = os.environ if env is None else env
+    raw = env.get("CLAUDE_CONFIG_DIR")
+    return (pathlib.Path(raw).expanduser() / ".claude.json") if raw else (home or pathlib.Path.home()) / ".claude.json"
+
+
+def claude_plan_name(path: Optional[pathlib.Path] = None) -> str:
+    """The plan's name (`oauthAccount.planDisplayName`) from Claude Code's settings file, "" when anything is
+    missing. It is the only key read; the rest of the file (it holds an email address) is dropped at once."""
+    try:
+        data = json.loads((path or claude_config_file()).read_text(encoding="utf-8"))
+        name = data["oauthAccount"]["planDisplayName"]
+        return " ".join(name.split())[:40] if isinstance(name, str) else ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
+def plan_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """The `plan` block of the rules; a value of the wrong kind is passed over."""
+    own = cfg.get("plan") if isinstance(cfg.get("plan"), dict) else {}
+
+    def num(x: Any) -> bool:
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+    rates = currency_rules(cfg)["rates"]
+    cur = str(own.get("currency") or "").strip().upper() if isinstance(own.get("currency"), str) else ""
+    day = own.get("cycle_day")
+    out = {"name": " ".join(own["name"].split())[:40] if isinstance(own.get("name"), str) else "",
+           "fee": float(own["fee"]) if num(own.get("fee")) and own["fee"] >= 0 else 0.0,
+           "currency": cur if cur in rates else "",
+           "cycle_day": int(day) if num(day) and 1 <= day <= 28 else 1}
+    for k, v in PLAN_WORDS.items():
+        out[k] = own[k] if isinstance(own.get(k), str) and own[k].strip() else v
+    return out
+
+
+def plan_block(cfg: Dict[str, Any], claude_file: Optional[pathlib.Path] = None) -> Dict[str, Any]:
+    """The plan as the row and the report show it: its name (typed, else Claude Code's), what the person pays, the
+    currency of that fee, the day the plan month starts, and the words of the little form."""
+    r = plan_rules(cfg)
+    found = "" if r["name"] else claude_plan_name(claude_file)
+    code = r["currency"] or currency_used(cfg)[1]
+    rate = currency_rules(cfg)["rates"].get(code, 1.0)
+    is_set = r["fee"] > 0
+    return {"name": r["name"] or found, "name_from": "you" if r["name"] else "claude" if found else "",
+            "fee": r["fee"], "currency": code if is_set else r["currency"], "is_set": is_set,
+            "fee_text": (fmt_money(r["fee"] / rate, cfg, code=code, short=True) + " a month") if is_set else "",
+            "cycle_day": r["cycle_day"], "label": r["label"], "placeholder": r["placeholder"], "save": r["save"],
+            "ask": r["ask"]}
+
+
+def plan_month(today: datetime.date, cycle_day: int) -> Tuple[datetime.date, datetime.date]:
+    """The plan month now running: from the latest `cycle_day` on or before `today`, up to today."""
+    day = max(1, min(28, int(cycle_day)))
+    if today.day >= day:
+        return today.replace(day=day), today
+    first = today.replace(day=1) - datetime.timedelta(days=1)
+    return first.replace(day=day), today
+
+
+def _day_words(d: datetime.date, year: bool = True) -> str:
+    return f"{d.day} {MONTHS[d.month - 1]}" + (f" {d.year}" if year else "")
+
+
+def period_label(start: datetime.date, end: datetime.date, since: Optional[datetime.date]) -> str:
+    """`1 to 2 Dec 2026`; `since 2 Dec 2026` when the ledgers began after the plan month did."""
+    if since and since > start:
+        start = since
+        return "since " + _day_words(start)
+    if start == end:
+        return _day_words(end)
+    if (start.year, start.month) == (end.year, end.month):
+        return f"{start.day} to {_day_words(end)}"
+    return f"{_day_words(start, start.year != end.year)} to {_day_words(end)}"
+
+
+def save_own_rules(block: str, values: Dict[str, Any], cwd: Optional[pathlib.Path] = None) -> Tuple[bool, str, str]:
+    """Save keys of one block of the rules in this machine's own rules file, else in this folder's local file; only
+    those keys are written and every other key stays. (ok, where it was saved, problem)."""
+    cwd = cwd or pathlib.Path.cwd()
+    for p in (machine_rules_dir() / MACHINE_RULES, cwd / LOCAL_CONFIG):
+        try:
+            own = rules_file(p) or {}
+            cur = own.get(block)
+            own[block] = {**(cur if isinstance(cur, dict) else {}), **values}
+            p.parent.mkdir(parents=True, exist_ok=True)
+            first = not p.exists()
+            write_atomic(p, (json.dumps(own, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            if first and p.name == LOCAL_CONFIG.name:
+                keep_out_of_git(cwd, [p.name])
+            return True, str(p), ""
+        except (OSError, ConfigError):
+            continue
+    return False, "", "Could not save: neither your machine's rules file nor this folder's local file can be written."
+
+
+def set_plan(cfg: Dict[str, Any], fee: Optional[str] = None, currency: Optional[str] = None, name: Optional[str] = None,
+             cycle_day: Optional[int] = None, cwd: Optional[pathlib.Path] = None) -> Tuple[bool, str, str]:
+    """`plan FEE [CURRENCY] [--name N] [--cycle-day D]`: check everything first, then save only the keys of `plan`
+    that were given. `0` or `off` clears the fee. (ok, what was said, problem); on a problem nothing is written."""
+    rates = currency_rules(cfg)["rates"]
+    values: Dict[str, Any] = {}
+    if fee is not None:
+        if fee.strip().lower() in ("off", "none", "clear"):
+            values["fee"] = 0
+        else:
+            try:
+                v = float(fee.strip().replace(",", ""))
+            except ValueError:
+                return False, "", f"{fee!r} is not a number. Type what you pay for one plan month, for example `plan 20 USD`."
+            if not (v >= 0) or v != v or v in (float("inf"),):
+                return False, "", f"{fee!r} is not a fee. Type a number of zero or more."
+            values["fee"] = int(v) if v == int(v) else v
+        if currency is not None and values["fee"]:
+            code = currency.strip().upper()
+            if code not in rates:
+                return False, "", (f"{currency!r} is not in the rate table. You may use: {', '.join(sorted(rates))}. To add one, "
+                                   "set `currency.rates.<CODE>` (units per US dollar) in your rules file.")
+            values["currency"] = code
+        elif values["fee"]:
+            values["currency"] = currency_used(cfg)[1]       # the currency in use when it was typed
+        else:
+            values["currency"] = ""
+    if name is not None:
+        values["name"] = " ".join(name.split())[:40]
+    if cycle_day is not None:
+        if not 1 <= int(cycle_day) <= 28:
+            return False, "", "The plan month's first day must be a day of the month from 1 to 28."
+        values["cycle_day"] = int(cycle_day)
+    if not values:
+        return False, "", "Nothing to save. Type a fee (`plan 20 USD`), `--name NAME` or `--cycle-day N`."
+    ok, where, problem = save_own_rules("plan", values, cwd)
+    if not ok:
+        return False, "", problem
+    return True, f"Plan saved in {where}.", ""
+
+
+def plan_screen(cfg: Dict[str, Any], today: Optional[datetime.date] = None, claude_file: Optional[pathlib.Path] = None) -> List[str]:
+    b = plan_block(cfg, claude_file)
+    today = today or datetime.date.today()
+    start, end = plan_month(today, b["cycle_day"])
+    name = f"{b['name']} ({'from Claude Code' if b['name_from'] == 'claude' else 'typed by you'})" if b["name"] else "not known (type it with --name)"
+    return [f"Plan: {name}.",
+            f"Fee: {b['fee_text']}." if b["is_set"] else "Fee: not set. " + b["ask"] + " For example: `router.py plan 20 USD`.",
+            f"Plan month now running: {period_label(start, end, None)} (it starts on day {b['cycle_day']} of each month).",
+            "Change it: `router.py plan FEE [CURRENCY] [--name NAME] [--cycle-day N]`; `plan off` clears the fee."]
+
+
+def projects_root(env: Optional[Dict[str, str]] = None, home: Optional[pathlib.Path] = None) -> pathlib.Path:
+    """Claude Code's projects folder: `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`."""
+    env = os.environ if env is None else env
+    raw = env.get("CLAUDE_CONFIG_DIR")
+    return (pathlib.Path(raw).expanduser() if raw else (home or pathlib.Path.home()) / ".claude") / "projects"
+
+
+def known_folders(cwd: pathlib.Path, root: Optional[pathlib.Path] = None) -> List[pathlib.Path]:
+    """This folder, and the folder each chat record folder under Claude Code's projects folder names (`cwd` in the
+    first lines of its newest record file). Nothing is written; what cannot be read is skipped."""
+    found: List[pathlib.Path] = [cwd.resolve()]
+    root = root or projects_root()
+    try:
+        subs = sorted(d for d in root.iterdir() if d.is_dir())
+    except OSError:
+        return found
+    for d in subs[:2000]:
+        try:
+            files = sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+            if not files:
+                continue
+            with files[0].open("rb") as fh:
+                for _ in range(40):
+                    line = fh.readline()
+                    if not line:
+                        break
+                    try:
+                        c = json.loads(line).get("cwd")
+                    except (ValueError, AttributeError):
+                        continue
+                    if isinstance(c, str) and c:
+                        try:
+                            p = pathlib.Path(c).resolve()
+                        except (OSError, RuntimeError):
+                            p = pathlib.Path(c)
+                        if p not in found:
+                            found.append(p)
+                        break
+        except OSError:
+            continue
+    return found
+
+
+def value_sums(cfg: Dict[str, Any], cwd: pathlib.Path, today: datetime.date, root: Optional[pathlib.Path] = None,
+               folders: Optional[List[pathlib.Path]] = None) -> Dict[str, Any]:
+    """Add up the ledgers of every known folder over the plan month now running, in US dollars: by day and by
+    folder. Reads only; a folder or ledger that cannot be read is skipped."""
+    lv = live_rules(cfg)
+    start, end = plan_month(today, plan_rules(cfg)["cycle_day"])
+    days: Dict[str, Dict[str, Any]] = {}
+    by_folder: List[Dict[str, Any]] = []
+    since: Optional[str] = None
+    for f in (folders if folders is not None else known_folders(cwd, root)):
+        led = _ledger_read(f / lv["ledger"])
+        if not led:
+            continue
+        since = led["since"] if since is None or led["since"] < since else since
+        mine = {"name": f.name or str(f), "work_usd": 0.0, "saved_usd": 0.0, "agents": 0}
+        for chat in led["sessions"].values():
+            for d, b in chat.items():
+                if not (start.isoformat() <= d <= end.isoformat()):
+                    continue
+                row = days.setdefault(d, {"day": d, "work_usd": 0.0, "saved_usd": 0.0, "agents": 0})
+                for tgt in (row, mine):
+                    tgt["work_usd"] = round(tgt["work_usd"] + b["chat_usd"], 4)
+                    tgt["saved_usd"] = round(tgt["saved_usd"] + b["saved_usd"], 4)
+                    tgt["agents"] += b["agents"]
+        if mine["work_usd"] or mine["saved_usd"] or mine["agents"]:
+            by_folder.append(mine)
+    work = round(sum(d["work_usd"] for d in days.values()), 4)
+    added = round(sum(d["saved_usd"] for d in days.values()), 4)
+    return {"start": start.isoformat(), "end": end.isoformat(), "since": since or "", "work_usd": work, "added_usd": added,
+            "agents": sum(d["agents"] for d in days.values()),
+            "days": [days[k] for k in sorted(days)], "folders": sorted(by_folder, key=lambda x: (-x["work_usd"], x["name"]))}
+
+
+def value_cached(cwd: pathlib.Path, cfg: Dict[str, Any], today: datetime.date, now: float, root: Optional[pathlib.Path] = None,
+                 use_cache: bool = True) -> Dict[str, Any]:
+    """`value_sums`, kept in the live cache for `live.value_seconds` so the board does not read every folder's
+    ledger on each call. A cache that cannot be read or written is only a missed saving of time."""
+    lv = live_rules(cfg)
+    path = cwd / lv["cache"]
+    key = [plan_rules(cfg)["cycle_day"], today.isoformat()]
+    if not use_cache:
+        return value_sums(cfg, cwd, today, root)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        kept = raw.get("value") if isinstance(raw, dict) else None
+        if isinstance(kept, dict) and kept.get("key") == key and isinstance(kept.get("sums"), dict) \
+                and 0 <= now - float(kept.get("at") or 0) < float(lv["value_seconds"]):
+            return kept["sums"]
+    except (OSError, ValueError, TypeError):
+        raw = None
+    sums = value_sums(cfg, cwd, today, root)
+    try:
+        if isinstance(raw, dict) and raw.get("live") == LIVE_FORMAT:
+            raw["value"] = {"at": now, "key": key, "sums": sums}
+            write_atomic(path, json.dumps(raw, separators=(",", ":")).encode("utf-8"))
+    except OSError:
+        pass
+    return sums
+
+
+def _usd_of_fee(plan: Dict[str, Any], cfg: Dict[str, Any]) -> float:
+    rate = currency_rules(cfg)["rates"].get(plan["currency"] or "USD", 1.0)
+    return float(plan["fee"]) / rate if plan["is_set"] else 0.0
+
+
+SIMPLE_WORDS = {
+    "title": "In simple words", "paid": "You paid", "paid_small": "your plan, one month", "used": "You used",
+    "used_small": "of tokens, at pay-per-token prices", "saved": "{name} saved", "saved_small": "of tokens", "more": "Stronger models for harder work",
+    "total": "Total value you got", "sum": "{used} used + {saved} saved = {total}",
+    "sentence": "This work would have used {total} of tokens. With {name} it used {used}. You saved {saved}.",
+    "sentence_more": "{name} gave harder tasks a stronger model. That used {more} more than your chat's own model would have.",
+    "sentence_none": "No work is known yet for this plan month.",
+    "plan_sentence": "So far {period} you have got {total} of work from your {fee} plan{tail}", "plan_tail": ".",
+    "plan_tail_times": ": about {times} times what you paid.", "period_now": "this plan month", "period_since": "since {day}",
+    "bought_title": "If you had bought the tokens yourself", "bought_without": "Without {name}", "bought_with": "With {name}",
+    "bought_plan": "Your plan, a flat fee",
+    "bought_less": "So far, buying the tokens would have cost {diff} less than your plan. The plan month is not over.",
+    "bought_more": "Buying the tokens would have cost {diff} more than your plan.",
+    "note": "Amounts are what the tokens cost when bought one by one, at Anthropic's published prices. Your plan is a flat fee, so these are estimates, not a bill.",
+    "board_paid": "paid", "board_used": "used", "board_saved": "saved", "board_more": "stronger models", "board_total": "total value"}
+
+
+def simple_words(cfg: Dict[str, Any]) -> Dict[str, str]:
+    """The words of the plain receipt (`simple` in the rules); a word of the wrong kind is passed over."""
+    own = cfg.get("simple") if isinstance(cfg.get("simple"), dict) else {}
+    return {k: own[k] if isinstance(own.get(k), str) else v for k, v in SIMPLE_WORDS.items()}
+
+
+def _fill(text: str, **kw: str) -> str:
+    for k, v in kw.items():
+        text = text.replace("{" + k + "}", v)
+    return text
+
+
+def simple_block(cfg: Dict[str, Any], work_usd: float, added_usd: float, plan: Dict[str, Any], since_day: str = "") -> Dict[str, Any]:
+    """The plain receipt: what was paid, what was used, what the router saved, and the total value, in whole units
+    where the amount is `currency.whole_from` or more. The shown used and saved are rounded first and the total is
+    their sum, so a receipt always adds up as printed. A saving below zero reads as stronger models used more."""
+    w = simple_words(cfg)
+    r = currency_rules(cfg)
+    r["symbols"].setdefault("USD", "$")
+    code = currency_used(cfg)[1]
+    rate = r["rates"].get(code, 1.0)
+    name = str(band_rules(cfg).get("name") or "Lymbix-AI")
+    dec0 = 0 if code in r["zero"] else 2
+    nothing = abs(work_usd) < 0.005 and abs(added_usd) < 0.005
+    more = round(added_usd, 2) < 0
+    used_v = work_usd * rate
+    saved_v = max(added_usd, 0.0) * rate
+    dec = 0 if round(used_v + saved_v, dec0) >= r["whole_from"] else dec0
+    used, saved = round(used_v, dec), round(saved_v, dec)
+    total = round(used + saved, dec)
+    more_v = round(-added_usd * rate, dec) if more else 0.0
+    T = lambda v, d=dec: fmt_units(v, code, r, d)       # noqa: E731
+    fee_v = _usd_of_fee(plan, cfg) * rate if plan["is_set"] else 0.0
+    fee_dec = 0 if round(fee_v, dec0) >= r["whole_from"] else dec0
+    fee = round(fee_v, fee_dec)
+    kw = dict(name=name, used=T(used), saved=T(saved), total=T(total), more=T(more_v), fee=T(fee, fee_dec))
+    rows: List[Dict[str, str]] = []
+    if plan["is_set"]:
+        rows.append({"key": "paid", "label": w["paid"], "text": T(fee, fee_dec), "small": w["paid_small"]})
+    if not nothing:
+        rows.append({"key": "used", "label": w["used"], "text": T(used), "small": w["used_small"]})
+        rows.append({"key": "more", "label": w["more"], "text": T(more_v) + " more", "small": ""} if more else
+                    {"key": "saved", "label": _fill(w["saved"], name=name), "text": T(saved), "small": w["saved_small"]})
+        rows.append({"key": "total", "label": w["total"], "text": T(total), "small": ""})
+    since_period = _fill(w["period_since"], day=since_day) if since_day else w["period_now"]
+    plan_sentence = ""
+    if plan["is_set"] and not nothing:
+        times = ""
+        if fee > 0 and total >= fee:
+            x = total / fee
+            times = f"{x:.1f}".rstrip("0").rstrip(".") if x < 10 else str(int(round(x)))
+        tail = _fill(w["plan_tail_times"], times=times) if times else w["plan_tail"]
+        plan_sentence = _fill(w["plan_sentence"], period=since_period, tail=tail, **kw)
+    elif not plan["is_set"]:
+        plan_sentence = plan["ask"]
+    bought = None
+    if not nothing:
+        without = round(used + (-more_v if more else saved), dec)
+        b_rows = [{"label": _fill(w["bought_without"], name=name), "text": T(without)},
+                  {"label": _fill(w["bought_with"], name=name), "text": T(used)}]
+        b_sentence = ""
+        if plan["is_set"]:
+            b_rows.append({"label": w["bought_plan"], "text": T(fee, fee_dec)})
+            diff = round(abs(fee - used), dec)
+            b_sentence = _fill(w["bought_less" if used <= fee else "bought_more"], diff=T(diff, 0 if diff >= r["whole_from"] else dec0), **kw)
+        bought = {"title": w["bought_title"], "rows": b_rows, "sentence": b_sentence}
+    return {"title": w["title"], "rows": rows,
+            "sum": _fill(w["sum"], **kw) if not nothing and not more else "",
+            "sentence": _fill(w["sentence_none"], **kw) if nothing else _fill(w["sentence_more"], **kw) if more else _fill(w["sentence"], **kw),
+            "plan_sentence": plan_sentence, "bought": bought, "note": w["note"],
+            "numbers": {"used": used, "saved": saved, "total": total, "fee": fee if plan["is_set"] else None, "more": more_v, "dec": dec}}
+
+
+def simple_lines(simple: Dict[str, Any]) -> List[str]:
+    """The receipt as aligned lines for a printed screen."""
+    rows = simple["rows"]
+    width = max([len(x["label"]) for x in rows] + [0])
+    amount = max([len(x["text"]) for x in rows] + [0])
+    out = [simple["title"], ""]
+    for x in rows:
+        line = f"  {x['label'].ljust(width)}  {x['text'].rjust(amount)}" + (f"  ({x['small']})" if x["small"] else "")
+        out.append(line)
+        if x["key"] in ("used", "saved", "more") and x is rows[-2]:
+            out.append("  " + "-" * (width + amount + 2))
+    out += [""] + [x for x in (simple["sum"], simple["sentence"], simple["plan_sentence"]) if x]
+    if simple["bought"]:
+        out += ["", simple["bought"]["title"]]
+        bw = max(len(x["label"]) for x in simple["bought"]["rows"])
+        ba = max(len(x["text"]) for x in simple["bought"]["rows"])
+        out += [f"  {x['label'].ljust(bw)}  {x['text'].rjust(ba)}" for x in simple["bought"]["rows"]]
+        if simple["bought"]["sentence"]:
+            out.append(simple["bought"]["sentence"])
+    out += ["", simple["note"]]
+    return out
+
+
+def value_line(sums: Any, cfg: Dict[str, Any], today: datetime.date, claude_file: Optional[pathlib.Path] = None) -> str:
+    """The board's one line: `This plan month: paid ₹2,500 · used ₹1,000 · saved ₹200 · total value ₹1,200` (or
+    `Since 2 Dec: ...`); "" without a fee or without any work known this plan month. No `est.` inside: the board's
+    note says these are estimates."""
+    try:
+        plan = plan_block(cfg, claude_file)
+        if not plan["is_set"] or not isinstance(sums, dict) or not sums.get("work_usd"):
+            return ""
+        since = datetime.date.fromisoformat(sums["since"]) if sums.get("since") else None
+        start = datetime.date.fromisoformat(sums["start"])
+        lead = ("Since " + _day_words(since, False)) if since and since > start else "This plan month"
+        w = simple_words(cfg)
+        simple = simple_block(cfg, float(sums["work_usd"]), float(sums["added_usd"]), plan)
+        by = {x["key"]: x["text"] for x in simple["rows"]}
+        parts = [f"{w['board_paid']} {by['paid']}", f"{w['board_used']} {by['used']}"]
+        parts.append(f"{w['board_more']} {by['more']}" if "more" in by else f"{w['board_saved']} {by['saved']}")
+        if "more" not in by:
+            parts.append(f"{w['board_total']} {by['total']}")
+        return f"{lead}: " + f" {DOT} ".join(parts)
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
+def _window(used: Optional[float], resets: str, what: str) -> Optional[Dict[str, Any]]:
+    """The plan's own window as Claude Code reports it, shown as given: `43% of this week's plan used, resets 5 Dec`."""
+    if used is None and not resets:
+        return None
+    text = f"{used:g}% of {what} used" if used is not None else f"{what} reset"
+    when = ""
+    if resets:
+        try:
+            d = datetime.datetime.fromisoformat(resets.replace("Z", "+00:00"))
+            if d.tzinfo:
+                d = d.astimezone()
+            when = _day_words(d.date(), False) + ("" if "week" in what else f", {d:%H:%M}")
+        except ValueError:
+            when = ""
+    if when:
+        text += f", resets {when}"
+    return {"used": used, "resets": resets, "text": text}
+
+
+def value_answer(cfg: Dict[str, Any], cwd: pathlib.Path, today: Optional[datetime.date] = None, root: Optional[pathlib.Path] = None,
+                 claude_file: Optional[pathlib.Path] = None, week: Tuple[Optional[float], str] = (None, ""),
+                 five: Tuple[Optional[float], str] = (None, ""), folders: Optional[List[pathlib.Path]] = None) -> Dict[str, Any]:
+    """What the person paid, what the plan's work was worth and what the router added, for the plan month now
+    running, over every folder of this machine that has a ledger. USD numbers and ready words."""
+    today = today or datetime.date.today()
+    plan = plan_block(cfg, claude_file)
+    sums = value_sums(cfg, cwd, today, root, folders)
+    start, end = datetime.date.fromisoformat(sums["start"]), datetime.date.fromisoformat(sums["end"])
+    since = datetime.date.fromisoformat(sums["since"]) if sums["since"] else None
+    work, added = sums["work_usd"], sums["added_usd"]
+    paid_usd = _usd_of_fee(plan, cfg)
+    pct = int(round(100.0 * added / (work + added))) if work + added > 0 else 0
+    multiple = round(work / paid_usd, 1) if paid_usd > 0 and work > 0 else None
+    out: Dict[str, Any] = {
+        "ok": True, "said": "", "problem": "",
+        "period": {"start": sums["start"], "end": sums["end"], "since": sums["since"], "label": period_label(start, end, since)},
+        "plan": plan,
+        "paid": {"usd": round(paid_usd, 4), "text": fmt_money(paid_usd, cfg)} if plan["is_set"] else None,
+        "work": {"usd": work, "text": _est_money(work, cfg)},
+        "added": {"usd": added, "text": _est_money(added, cfg), "percent": pct},
+        "without": {"usd": round(work + added, 4), "text": _est_money(work + added, cfg)},
+        "multiple": {"value": multiple, "text": f"{multiple:.1f} times"} if multiple is not None else None,
+        "agents": sums["agents"],
+        "days": [{"day": d["day"], "work_usd": d["work_usd"], "saved_usd": d["saved_usd"], "agents": d["agents"]} for d in sums["days"]],
+        "folders": [{"name": f["name"], "work_usd": f["work_usd"], "saved_usd": f["saved_usd"], "agents": f["agents"]} for f in sums["folders"]],
+        "week": _window(week[0], week[1], "this week's plan"),
+        "five_hour": _window(five[0], five[1], "the 5-hour window"),
+        "html": "", "opened": False}
+    out["said"] = (f"For {out['period']['label']}: {'you paid ' + out['paid']['text'] + '; ' if out['paid'] else ''}"
+                   f"the plan's work was worth {out['work']['text']} at list prices; Lymbix-AI added {out['added']['text']}.")
+    since_day = _day_words(since, False) if since and since > start else ""
+    out["simple"] = simple_block(cfg, work, added, plan, since_day)
+    lines = simple_lines(out["simple"]) + ["", "The details", out["said"]]
+    lines.append(f"Without {str(band_rules(cfg).get('name') or 'Lymbix-AI')} the same work would have counted as {out['without']['text']}.")
+    if not plan["is_set"]:
+        lines.append("Add what you pay: `router.py plan 20 USD` (your own number and currency).")
+    for w in (out["week"], out["five_hour"]):
+        if w:
+            lines.append(w["text"] + ".")
+    lines.append(ESTIMATE_LINE)
+    out["lines"] = lines
+    return out
+
+
+def _mark_svg() -> str:
+    """The official mark, exactly as the file holds it (without its final newline); "" when the file is not there."""
+    try:
+        return (HERE.parent / "assets" / "brand" / "lymbix-mark.svg").read_text(encoding="utf-8").rstrip("\n")
+    except OSError:
+        return ""
+
+
+def value_html(out: Dict[str, Any], cfg: Dict[str, Any], made_on: Optional[datetime.date] = None) -> str:
+    """The report as one self-contained page: no script, font, image or link that loads anything. Everything that
+    comes from a folder name or a rules file is escaped."""
+    from html import escape as esc
+    made_on = made_on or datetime.date.today()
+    name = esc(str(band_rules(cfg).get("name") or "Lymbix-AI"))
+    plan = out["plan"]
+    money_ = lambda usd: esc(fmt_money(usd, cfg))      # noqa: E731
+    est = lambda usd: esc(_est_money(usd, cfg))        # noqa: E731
+    rate = currency_rules(cfg)["rates"].get(currency_used(cfg)[1], 1.0)
+    simple = out["simple"]
+    receipt = "".join(
+        f'<div class="rrow{" tot" if x["key"] == "total" else " paid" if x["key"] == "paid" else ""}"><span class="rl">{esc(x["label"])}'
+        + (f'<i>{esc(x["small"])}</i>' if x["small"] else "") + f'</span><span class="ra">{esc(x["text"])}</span></div>'
+        for x in simple["rows"])
+    bars = ""
+    if out["work"]["usd"] > 0:
+        used_usd, saved_usd = float(out["work"]["usd"]), max(float(out["added"]["usd"]), 0.0)
+        fee_usd = float(out["paid"]["usd"]) if out["paid"] else 0.0
+        scale = max(used_usd + saved_usd, fee_usd) or 1.0
+        W = 600.0
+        wu, ws, wf = W * used_usd / scale, W * saved_usd / scale, W * fee_usd / scale
+        by_key = {x["key"]: x["text"] for x in simple["rows"]}
+        legend = [f'<span class="sw sw1"></span> {esc(by_key.get("used", ""))} {esc(simple["rows"][[x["key"] for x in simple["rows"]].index("used")]["label"].lower())}']
+        svg = [f'<rect class="u" x="0" y="0" width="{wu:.1f}" height="28"/>']
+        if saved_usd > 0:
+            svg.append(f'<rect class="s" x="{wu:.1f}" y="0" width="{ws:.1f}" height="28"/>')
+            legend.append(f'<span class="sw sw2"></span> {esc(by_key.get("saved", ""))} {esc(name)} saved')
+        if fee_usd > 0:
+            svg.append(f'<rect class="f" x="0" y="38" width="{wf:.1f}" height="12"/>')
+            legend.append(f'<span class="sw sw3"></span> {esc(by_key.get("paid", ""))} your plan')
+        bars = (f'<svg class="oneplace" viewBox="0 0 {W:.0f} 54" role="img" aria-label="Used and saved, against what you paid, on one scale">'
+                + "".join(svg) + '</svg><p class="key">' + " &nbsp; ".join(legend) + "</p>")
+    bought = simple["bought"]
+    bought_html = ""
+    if bought:
+        bought_html = (f'<h3>{esc(bought["title"])}</h3><div class="receipt">'
+                       + "".join(f'<div class="rrow"><span class="rl">{esc(x["label"])}</span><span class="ra">{esc(x["text"])}</span></div>' for x in bought["rows"])
+                       + "</div>" + (f'<p>{esc(bought["sentence"])}</p>' if bought["sentence"] else ""))
+    simple_html = (f'<h2 class="first">{esc(simple["title"])}</h2><div class="receipt">{receipt}</div>'
+                   + (f'<p class="sum">{esc(simple["sum"])}</p>' if simple["sum"] else "") + bars
+                   + f'<p class="big">{esc(simple["sentence"])}</p>'
+                   + (f'<p class="big">{esc(simple["plan_sentence"])}</p>' if simple["plan_sentence"] else "")
+                   + bought_html + f'<p class="note">{esc(simple["note"])}</p>')
+    windows = "".join(f"<p class=win>{esc(w['text'])}.</p>" for w in (out["week"], out["five_hour"]) if w)
+    days = out["days"]
+    chart = ""
+    if days:
+        first = datetime.date.fromisoformat(days[0]["day"])
+        last = datetime.date.fromisoformat(out["period"]["end"])
+        by = {d["day"]: d for d in days}
+        rows_, d_ = [], first
+        while d_ <= last and len(rows_) < 62:
+            rows_.append(by.get(d_.isoformat()) or {"day": d_.isoformat(), "work_usd": 0.0, "saved_usd": 0.0, "agents": 0})
+            d_ += datetime.timedelta(days=1)
+        top = max((r["work_usd"] + max(r["saved_usd"], 0.0) for r in rows_), default=0.0) or 1.0
+        n, w_, h_ = len(rows_), 640, 200
+        slot = w_ / max(n, 1)
+        hi = max(range(n), key=lambda i: rows_[i]["work_usd"] + max(rows_[i]["saved_usd"], 0.0))
+        bars = []
+        for i, r in enumerate(rows_):
+            x = i * slot + slot * 0.15
+            bw = slot * 0.7
+            hw = h_ * r["work_usd"] / top
+            ha = h_ * max(r["saved_usd"], 0.0) / top
+            title = esc(f"{_day_words(datetime.date.fromisoformat(r['day']), False)}: work {_est_money(r['work_usd'], cfg)}, added {_est_money(r['saved_usd'], cfg)}")
+            bars.append(f'<g><title>{title}</title><rect class="bw" x="{x:.1f}" y="{20 + h_ - hw:.1f}" width="{bw:.1f}" height="{hw:.1f}"/>'
+                        f'<rect class="ba" x="{x:.1f}" y="{20 + h_ - hw - ha:.1f}" width="{bw:.1f}" height="{ha:.1f}"/></g>')
+            if i == hi and top > 0:
+                bars.append(f'<text x="{x + bw / 2:.1f}" y="{max(12.0, 18 + h_ - hw - ha):.1f}" text-anchor="middle" class="lab">'
+                            f'{est(r["work_usd"] + max(r["saved_usd"], 0.0))}</text>')
+        chart = (f'<svg viewBox="0 0 {w_} {h_ + 40}" role="img" aria-label="Work by day, with the part {name} added on top">'
+                 + "".join(bars) + f'<line x1="0" y1="{20 + h_}" x2="{w_}" y2="{20 + h_}" class="ax"/>'
+                 f'<text x="0" y="{h_ + 36}" class="lab2">{esc(_day_words(datetime.date.fromisoformat(rows_[0]["day"]), False))}</text>'
+                 f'<text x="{w_}" y="{h_ + 36}" text-anchor="end" class="lab2">{esc(_day_words(datetime.date.fromisoformat(rows_[-1]["day"]), False))}</text></svg>'
+                 f'<p class=key><span class="sw sw1"></span> the plan\'s work &nbsp; <span class="sw sw2"></span> what {name} added</p>')
+        table = "".join(f"<tr><td>{esc(_day_words(datetime.date.fromisoformat(r['day']), False))}</td><td>{est(r['work_usd'])}</td><td>{est(r['saved_usd'])}</td><td>{r['agents']}</td></tr>" for r in rows_)
+        chart += f"<table><thead><tr><th>Day</th><th>Work</th><th>Added</th><th>Agent tasks</th></tr></thead><tbody>{table}</tbody></table>"
+    else:
+        chart = "<p>No work is known yet for this plan month.</p>"
+    folders = "".join(f"<tr><td>{esc(f['name'])}</td><td>{est(f['work_usd'])}</td><td>{est(f['saved_usd'])}</td><td>{f['agents']}</td></tr>" for f in out["folders"])
+    folders = (f"<table><thead><tr><th>Folder</th><th>Work</th><th>Added</th><th>Agent tasks</th></tr></thead><tbody>{folders}</tbody></table>"
+               if folders else "<p>No folder yet.</p>")
+    since_note = (f"<li>Chats before {esc(_day_words(datetime.date.fromisoformat(out['period']['since'])))}: {name} began counting that day.</li>"
+                  if out["period"]["label"].startswith("since") else "")
+    page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{name}: what you paid and what you got</title>
+<style>
+:root{{--bg:#f7f7fb;--fg:#1c1c28;--mut:#5b5b70;--card:#fff;--line:#dcdce8;--a:#5934e1;--b:#9a85f0;--ok:#1b7f4b}}
+@media (prefers-color-scheme: dark){{:root{{--bg:#14141c;--fg:#ececf6;--mut:#a3a3b8;--card:#1d1d28;--line:#34344a;--a:#8f7bff;--b:#cfc6ff;--ok:#5fd596}}}}
+*{{box-sizing:border-box}}
+body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
+main{{max-width:880px;margin:0 auto;padding:20px 16px 48px}}
+h1{{font-size:1.5rem;margin:.4rem 0}} h2{{font-size:1.1rem;margin:2rem 0 .5rem}}
+.top{{display:flex;gap:12px;align-items:center}} .top svg{{width:44px;height:44px;flex:none}}
+.sub{{color:var(--mut);margin:0}} .est{{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px 12px;margin:14px 0;font-size:.9rem}}
+h2.first{{margin-top:1.2rem}} h3{{font-size:1rem;margin:1.4rem 0 .4rem}}
+.receipt{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 16px;margin:10px 0}}
+.rrow{{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0}}
+.rl{{font-size:1.05rem}} .rl i{{display:block;font-style:normal;color:var(--mut);font-size:.8rem}}
+.ra{{font-size:1.4rem;font-weight:650;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}}
+.rrow.paid{{border-bottom:1px dashed var(--line);padding-bottom:12px;margin-bottom:4px}}
+.rrow.tot{{border-top:2px solid var(--fg);margin-top:4px;padding-top:10px}} .rrow.tot .ra{{font-size:2rem}}
+.sum{{color:var(--mut);margin:.2rem 0 1rem}} .note{{color:var(--mut);font-size:.85rem}}
+svg.oneplace{{width:100%;height:auto;margin-top:8px}} .u{{fill:var(--a)}} .s{{fill:var(--b);stroke:var(--a);stroke-width:1}} .f{{fill:var(--mut)}} .sw3{{background:var(--mut)}}
+.big{{font-size:1.05rem}} .win{{color:var(--mut);margin:.2rem 0}}
+svg.chart,.chartbox svg{{width:100%;height:auto}} .bw{{fill:var(--a)}} .ba{{fill:var(--b);stroke:var(--a);stroke-width:1}} .ax{{stroke:var(--line)}}
+.lab{{fill:var(--fg);font-size:12px}} .lab2{{fill:var(--mut);font-size:11px}}
+.key{{color:var(--mut);font-size:.85rem}} .sw{{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px}} .sw1{{background:var(--a)}} .sw2{{background:var(--b);border:1px solid var(--a)}}
+table{{border-collapse:collapse;width:100%;margin:10px 0;font-size:.9rem;display:block;overflow-x:auto}} th,td{{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;white-space:nowrap}} th{{color:var(--mut);font-weight:600}}
+code{{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:0 4px}} ul{{padding-left:1.2rem}}
+</style></head><body><main>
+<p class="est">{esc(ESTIMATE_LINE)}</p>
+<div class="top">{_mark_svg()}<div><h1>{name}: what you paid and what you got</h1>
+<p class="sub">{esc(out['period']['label'])} &middot; made on {esc(_day_words(made_on))} on this computer</p></div></div>
+{simple_html}
+<h2>The details</h2>{windows}
+<h3>By day</h3><div class="chartbox">{chart}</div>
+<h3>By folder</h3>{folders}
+<h2>How these numbers are made</h2>
+<p>Each figure is the same work priced at list prices (the published price per token of each model), not what a plan charges. &ldquo;The plan's work&rdquo; is what every reply of your chats, and every agent, would cost at list prices. &ldquo;{name} added&rdquo; is how much more the agents it chose a model for would have counted on the model of the chat that started them. All of it is an estimate.</p>
+<h2>What is not counted</h2>
+<ul><li>Other computers, and chats on claude.ai.</li>{since_note}<li>Folders where the plugin was off, or that this computer has no ledger for.</li><li>What a plan really charges: a plan is not billed per token.</li></ul>
+<h2>Change it</h2>
+<p>In Claude Code, press <b>What is this?</b> in the {name} row: type what you pay in <b>Plan fee a month</b> and choose your currency there. Or in a terminal: fee <code>router.py plan 20 USD</code> (what you pay for one plan month, and its currency). Plan month: <code>router.py plan --cycle-day 15</code> (the day it starts, 1 to 28). Currency shown: <code>router.py currency AED</code>. Then <code>router.py value --html</code> writes this page again. </p>
+<p class="est">{esc(ESTIMATE_LINE)}</p>
+</main></body></html>
+"""
+    return page
+
+
+def write_value_html(out: Dict[str, Any], cfg: Dict[str, Any], path: Optional[pathlib.Path] = None,
+                     made_on: Optional[datetime.date] = None) -> Tuple[bool, str, str]:
+    """Write the report page (default: `reports/value-report.html` in this machine's folder). (ok, where, problem)."""
+    target = path or machine_dir() / "reports" / "value-report.html"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(target, value_html(out, cfg, made_on).encode("utf-8"))
+        return True, str(target), ""
+    except OSError as e:
+        return False, "", f"The report could not be written to {target} ({e.strerror or type(e).__name__})."
+
+
 def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathlib.Path] = None, session: str = "",
                 transcript: Optional[pathlib.Path] = None, folder: Optional[pathlib.Path] = None,
                 now: Optional[float] = None, use_cache: bool = True) -> Dict[str, Any]:
@@ -4298,6 +4973,15 @@ def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathli
         periods = None
     if periods:
         st["numbers"]["periods"] = periods
+    value_now = None
+    if st["complete"] and st["found"] and st["session"]:
+        try:
+            nowt = time.time() if now is None else now
+            value_now = value_cached(cwd, cfg, datetime.date.fromtimestamp(nowt), nowt, use_cache=use_cache)
+        except Exception:  # noqa: BLE001  the plan figures are an extra: the board goes on without them
+            value_now = None
+        if value_now:
+            st["numbers"]["value"] = value_now
     routing = routing_answer(routing_state(cwd, project, session=st["session"]), cfg)
     ticker = live_ticker(st, cfg, routing)
     working = sum(t["status"] in ACTIVE for t in st["numbers"]["tasks"])
@@ -4378,6 +5062,21 @@ def main(argv: List[str]) -> int:
                                          "`currency AED` sets it (display only; numbers, prices and `report` stay US dollars)")
     cu.add_argument("value", nargs="?", help="auto, or an ISO code from the rate table (AED, EUR, INR, ...)")
     cu.add_argument("--json", action="store_true")
+    pl = sub.add_parser("plan", help="what you pay for your plan: `plan` shows it, `plan 20 USD` saves the fee (`plan off` clears it)")
+    pl.add_argument("fee", nargs="?", help="what you pay for one plan month, or `off`")
+    pl.add_argument("currency", nargs="?", help="an ISO code from the rate table (default: the currency in use)")
+    pl.add_argument("--name", help="your plan's name, if Claude Code's own settings do not give it")
+    pl.add_argument("--cycle-day", type=int, help="the day of the month your plan month starts (1 to 28)")
+    pl.add_argument("--json", action="store_true")
+    va = sub.add_parser("value", help="what you paid, what the plan's work was worth at list prices, and what the router added, "
+                                      "for the plan month now running (an estimate, not a bill)")
+    va.add_argument("--json", action="store_true")
+    va.add_argument("--html", nargs="?", const="", default=None, metavar="PATH", help="write the report page (default: reports/value-report.html in the machine's folder)")
+    va.add_argument("--open", action="store_true", help="open the report page in the browser")
+    va.add_argument("--week-used", type=float, help="the plan's week window as Claude Code reports it, in percent")
+    va.add_argument("--week-resets", default="", help="when that window resets (ISO time)")
+    va.add_argument("--five-hour-used", type=float)
+    va.add_argument("--five-hour-resets", default="")
     sub.add_parser("check-env", help="settings on this machine that would override the choice")
     rc = sub.add_parser("record", help="add a finished task's outcome to the log")
     rc.add_argument("task", help="the task file or owner/repo#N")
@@ -4496,6 +5195,45 @@ def main(argv: List[str]) -> int:
         else:
             print("\n".join(lines + ([problem] if problem else [])))
         return 0 if ok else 1
+    if a.cmd == "plan":
+        ok, said, problem = True, "", ""
+        if a.fee is not None or a.name is not None or a.cycle_day is not None:
+            ok, said, problem = set_plan(cfg, a.fee, a.currency, a.name, a.cycle_day)
+            if ok:
+                try:
+                    cfg = load_config(a.config)
+                except ValueError:
+                    pass
+        screen = plan_screen(cfg)
+        if a.json:
+            print(json.dumps({"ok": ok, "said": said or ("\n".join(screen) if ok else ""), "problem": problem,
+                              "plan": plan_block(cfg)}, indent=1, ensure_ascii=False))
+        else:
+            print("\n".join(([said] if said else []) + (screen if ok else [problem])))
+        return 0 if ok else 1
+    if a.cmd == "value":
+        out = value_answer(cfg, pathlib.Path.cwd(), week=(a.week_used, a.week_resets), five=(a.five_hour_used, a.five_hour_resets))
+        if a.html is not None or a.open:
+            ok, where, problem = write_value_html(out, cfg, pathlib.Path(a.html).expanduser() if a.html else None)
+            if ok:
+                out["html"] = where
+                out["lines"].append(f"Report page: {where}")
+                if a.open:
+                    try:
+                        import webbrowser
+                        out["opened"] = bool(webbrowser.open(pathlib.Path(where).resolve().as_uri()))
+                    except Exception:  # noqa: BLE001  failing to open is not an error: the file is there
+                        out["opened"] = False
+                    if not out["opened"]:
+                        out["lines"].append("It could not be opened here; open that file in your browser.")
+            else:
+                out["ok"], out["problem"] = False, problem
+                out["lines"].append(problem)
+        if a.json:
+            print(json.dumps(out, indent=1, ensure_ascii=False))
+        else:
+            say("\n".join(out["lines"]))
+        return 0 if out["ok"] else 1
     if a.cmd == "share":
         ok, lines = share(pathlib.Path.cwd(), a.remove)
         print("\n".join(lines))
