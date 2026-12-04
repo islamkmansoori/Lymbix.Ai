@@ -31,6 +31,24 @@ router.cached_region = lambda cfg, *a, **k: ""   # type: ignore[assignment]
 failures = 0
 
 
+def _annotate(title: str, text: str) -> None:
+    """On GitHub's runners, repeat a failure as an annotation of the run, so it can be read without opening the log.
+    Plain ASCII on one line: a runner's console may lack a character, and an annotation holds no line break."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    flat = text.encode("ascii", "backslashreplace").decode("ascii").replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+    print(f"::error title={title}::{flat[:1800]}")
+
+
+def _crashed(kind: Any, value: Any, tb: Any) -> None:
+    import traceback
+    _annotate("the test file stopped", "".join(traceback.format_exception(kind, value, tb))[-1700:])
+    sys.__excepthook__(kind, value, tb)
+
+
+sys.excepthook = _crashed
+
+
 def check(cond: bool, label: str, info: object = None) -> None:
     global failures
     line = ("PASS " if cond else "FAIL ") + label
@@ -40,6 +58,8 @@ def check(cond: bool, label: str, info: object = None) -> None:
         print(line.encode("ascii", "backslashreplace").decode("ascii"))
     if not cond and info is not None:   # as plain ASCII: a console may not have the board's marks
         print("     got:", str(info)[:600].encode("ascii", "backslashreplace").decode("ascii"))
+    if not cond:
+        _annotate("a check failed", label + (" | got: " + str(info)[:900] if info is not None else ""))
     failures += 0 if cond else 1
 
 

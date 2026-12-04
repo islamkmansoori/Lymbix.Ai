@@ -51,7 +51,10 @@ def check(cond: bool, label: str, info: object = None) -> None:
     global failures
     print(("PASS " if cond else "FAIL ") + label)
     if not cond and info is not None:
-        print("     got:", str(info)[:600])
+        print("     got:", str(info)[:600].encode("ascii", "backslashreplace").decode("ascii"))
+    if not cond and os.environ.get("GITHUB_ACTIONS") == "true":   # readable without opening the run's log
+        flat = (label + (" | got: " + str(info)[:900] if info is not None else "")).encode("ascii", "backslashreplace").decode("ascii")
+        print("::error title=a check failed::" + flat.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:1800])
     failures += 0 if cond else 1
 
 
