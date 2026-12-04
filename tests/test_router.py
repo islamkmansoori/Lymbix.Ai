@@ -2985,7 +2985,7 @@ def main() -> int:
 
     # value: over two folders, with the projects folder injected
     fa = pathlib.Path(tempfile.mkdtemp(prefix="valA-")).resolve()
-    fb = pathlib.Path(tempfile.mkdtemp(prefix="valB-")).resolve() / "<b>x"
+    fb = pathlib.Path(tempfile.mkdtemp(prefix="valB-")).resolve() / "a&b"      # a name every system allows (Windows has no `<` or `>` in a name)
     fb.mkdir()
     proj_root = pathlib.Path(tempfile.mkdtemp(prefix="valroot-")).resolve()
     for i_, f_ in enumerate((fa, fb)):
@@ -3005,7 +3005,7 @@ def main() -> int:
           and va["without"] == {"usd": 17.0, "text": "est. $17.00"} and va["paid"] == {"usd": 2.0, "text": "$2.00"}
           and va["multiple"] == {"value": 7.0, "text": "7.0 times"} and va["agents"] == 2
           and va["days"] == [{"day": "2026-12-02", "work_usd": 14.0, "saved_usd": 3.0, "agents": 2}]
-          and [f["name"] for f in va["folders"]] == [fa.name, "<b>x"] and va["folders"][0]["work_usd"] == 10.0,
+          and [f["name"] for f in va["folders"]] == [fa.name, "a&b"] and va["folders"][0]["work_usd"] == 10.0,
           "`value` over two folders (the projects folder injected): the period and its `since` wording, the sums, the multiple with a fee in another currency", va["period"])
     check(va["week"] == {"used": 43.0, "resets": "2026-12-05T12:00:00", "text": "43% of this week's plan used, resets 5 Dec"}
           and va["five_hour"]["text"] == "80% of the 5-hour window used, resets 2 Dec, 14:30"
@@ -3027,16 +3027,19 @@ def main() -> int:
           and router.plan_month(dt_.date(2026, 12, 2), 5) == (dt_.date(2026, 11, 5), dt_.date(2026, 12, 2))
           and router.plan_month(dt_.date(2027, 1, 1), 28) == (dt_.date(2026, 12, 28), dt_.date(2027, 1, 1)),
           "the plan month: from the plan's day to today; `since` later than its start says `since <day>`, an earlier one gives the full range", (vc["period"], vc15["period"]))
+    page_disk = router.value_html(va, fee_inr, today_v)
+    va = dict(va, folders=[dict(f, name="<b>x") if f["name"] == "a&b" else f for f in va["folders"]])   # the same answer, a folder name with a tag in it
     page = router.value_html(va, fee_inr, today_v)
     svg_text = (ROOT / "assets" / "brand" / "lymbix-mark.svg").read_text(encoding="utf-8").rstrip("\n")
     bare = page.replace(svg_text, "")
     check(svg_text in page and "http" not in bare and not any(w_ in bare.lower() for w_ in ("<script", "src=", "href=", "url(", "@import", "<link"))
           and page.count("Estimates at list prices, not a bill. Do not use for accounting.") == 2 and "&lt;b&gt;x" in page and "<b>x" not in page
+          and "a&amp;b" in page_disk and "a&b" not in page_disk and page_disk.replace("a&amp;b", "&lt;b&gt;x") == page
           and "prefers-color-scheme: dark" in page and 'name="viewport"' in page and "<svg" in page and "Lymbix-AI: what you paid and what you got" in page
           and "Each $" not in page and "has bought" not in page and "In simple words" in page and "The details" in page
           and page.index("In simple words") < page.index("The details") < page.index("By day")
           and all(x in page for x in ("est. $10.00", "est. $4.00", "est. $14.00", "est. $3.00", "You paid", "How these numbers are made", "What is not counted", "Change it")),
-          "the report page is one self-contained file: the mark unchanged, no outside load, the estimate line twice, a folder named `<b>x` escaped, the tables carry the sums")
+          "the report page is one self-contained file: the mark unchanged, no outside load, the estimate line twice, a folder named `a&b` or `<b>x` escaped, the tables carry the sums")
     page_nofee = router.value_html(no_fee, USD_, today_v)
     check("router.py plan 20 USD" in page_nofee and "Type what you pay" in page_nofee and "You paid" not in page_nofee and "You used" in page_nofee,
           "with no fee the receipt has no `You paid` row and the page says how to add the fee")
