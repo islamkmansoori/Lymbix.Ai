@@ -26,6 +26,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import re
 import shutil
 import sys
@@ -568,7 +569,7 @@ def _add_doc(idx: Dict[str, Any], doc: List[Any], toks: List[str]) -> None:
         idx["post"].setdefault(t, []).append([n, c])
 
 
-def load_index(d: pathlib.Path, m: Dict[str, Any]) -> Dict[str, Any]:
+def load_index(d: pathlib.Path, m: Dict[str, Any], write: bool = True) -> Dict[str, Any]:
     """The search statistics, brought up to date with what was saved since; a missing or broken cache is rebuilt
     without a word. A doc is [kind, file offset, part, length, ts, id]: kind "e" an exchange, "s" a summary part."""
     try:
@@ -598,7 +599,7 @@ def load_index(d: pathlib.Path, m: Dict[str, Any]) -> Dict[str, Any]:
                 _add_doc(idx, ["s", at, part, 0, str(rec.get("ts") or ""), 0], tokens(chunk, stop, True))
             idx["sum_bytes"] = end
             changed = True
-    if changed:
+    if changed and write:
         try:
             write_text(d / INDEX, json.dumps(idx, separators=(",", ":")))
         except OSError:
@@ -658,8 +659,15 @@ def snippet(prompt: str, answer: str, q: Set[str], chars: int, stop: Set[str], m
     return out
 
 
+def subject_words(m: Dict[str, Any], query: str) -> Set[str]:
+    """The words of a query that say what it is about: not the words of the conversation itself (`topic_stop_words`)."""
+    talk = topic_stop(m)
+    q = set(tokens(query, stop_set(m), True))
+    return q - talk - {deep_stem(stem(w)) for w in talk}
+
+
 def search(d: pathlib.Path, m: Dict[str, Any], query: str, n: int = 5, budget: int = 0,
-           exclude: Optional[Set[str]] = None) -> List[Dict[str, Any]]:
+           exclude: Optional[Set[str]] = None, idx: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """BM25 over the saved exchanges and the summaries' paragraphs, with a small tie-break for the newer one.
 
     Each hit: ref (e12, or s<offset>:<part>), kind, id, date, score, terms (how many query words it shares) and text
@@ -668,7 +676,7 @@ def search(d: pathlib.Path, m: Dict[str, Any], query: str, n: int = 5, budget: i
     q = set(tokens(query, stop, True))
     if not q or not has_memory(d):
         return []
-    idx = load_index(d, m)
+    idx = idx if idx is not None else load_index(d, m)
     docs = idx["docs"]
     N = len(docs)
     if not N:
@@ -684,8 +692,7 @@ def search(d: pathlib.Path, m: Dict[str, Any], query: str, n: int = 5, budget: i
     # Only the prompt's subject words count here: words of the conversation itself (`topic_stop_words`, such as
     # "answer", "short" or "check") say nothing about what it is about.
     unseen = math.log(1 + (N - 0.5) / 1.5)
-    talk = topic_stop(m)
-    subject = q - talk - {deep_stem(stem(w)) for w in talk}
+    subject = subject_words(m, query)
     mass = 0.0
     for t in q:
         posts = idx["post"].get(t)
@@ -1129,8 +1136,11 @@ def cover_bar(m: Dict[str, Any], store: int) -> float:
     return low + (high - low) * share
 
 
-def injection(d: pathlib.Path, m: Dict[str, Any], prompt: str, ss: Dict[str, Any]) -> Tuple[str, List[str], float]:
-    """The block for a cold prompt ("" when nothing clearly matches), the refs it holds, and the best score seen."""
+def injection(d: pathlib.Path, m: Dict[str, Any], prompt: str, ss: Dict[str, Any],
+              idx: Optional[Dict[str, Any]] = None, info: Optional[Dict[str, Any]] = None) -> Tuple[str, List[str], float]:
+    """The block for a cold prompt ("" when nothing clearly matches), the refs it holds, and the best score seen.
+    When `info` is given and a search ran, it gets four numbers about the best hit for the event kept afterwards: its
+    `cover`, the `bar` it had to reach, how many `subject` words the prompt had, and the `store` size (saved texts)."""
     stop = stop_set(m)
     if len(tokens(prompt, set())) < int(num(m, "min_prompt_words")) or not tokens(prompt, stop):
         return "", [], 0.0
@@ -1139,8 +1149,12 @@ def injection(d: pathlib.Path, m: Dict[str, Any], prompt: str, ss: Dict[str, Any
     more = word(m, "inject_more", master=d / MASTER) if (d / MASTER).exists() else ""
     room = cap - len(head) - len(more) - 8
     hits = search(d, m, prompt, int(num(m, "inject_hits")), budget=max(0, room - 40 * int(num(m, "inject_hits"))),
-                  exclude=set(ss.get("injected") or []))
+                  exclude=set(ss.get("injected") or []), idx=idx)
     top = max([h["score"] for h in hits] or [0.0])
+    if info is not None:
+        store = int(hits[0].get("store", 0)) if hits else len((idx if idx is not None else load_index(d, m))["docs"])
+        info.update({"cover": round(float(hits[0].get("cover", 0.0)), 3) if hits else 0.0,
+                     "bar": round(cover_bar(m, store), 3), "subject": len(subject_words(m, prompt)), "store": store})
     # A match must cover most of what the prompt is about. A BM25 score grows with the size of the store, so in a large
     # store one or two common words shared with an unrelated prompt score high; the share of the prompt's subject
     # words it covers, each weighed by how rare it is, does not (see `search`).
@@ -1167,15 +1181,23 @@ def injection(d: pathlib.Path, m: Dict[str, Any], prompt: str, ss: Dict[str, Any
 # ---- what memory did: events and measured figures ----------------------------------------------------------------
 
 def note_event(d: pathlib.Path, m: Dict[str, Any], kind: str, session: str, source: str = "", chars: int = 0,
-               refs: Optional[List[str]] = None, top_score: float = 0.0) -> None:
+               refs: Optional[List[str]] = None, top_score: float = 0.0, extra: Optional[Dict[str, Any]] = None) -> None:
     """One line in events.jsonl each time memory acts on its own: numbers and ids, never any text of the
-    conversation. Past `events_max` lines the oldest go."""
+    conversation. `extra` adds fields that are numbers, or a short name of letters and digits (a trigger, an error
+    class); anything else in it is dropped. Past `events_max` lines the oldest go."""
     refs = refs or []
     rec: Dict[str, Any] = {"kind": kind, "ts": now_iso(), "session": session, "chars": int(chars),
                            "ids": [int(r[1:]) for r in refs if r.startswith("e") and r[1:].isdigit()],
                            "parts": sum(1 for r in refs if r.startswith("s")), "top_score": round(float(top_score), 3)}
     if source:
         rec["source"] = source
+    for k, v in (extra or {}).items():
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)):
+            rec[str(k)] = v
+        elif isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{0,60}", v):
+            rec[str(k)] = v
     path = d / EVENTS
     try:
         append_record(path, rec)
@@ -1339,16 +1361,17 @@ def handle(event: Dict[str, Any], env: Optional[Dict[str, str]] = None) -> str:
         if ss.get("cold") and not machine:
             served = int(ss.get("served") or 0)
             if served < int(num(m, "cold_prompts")):
-                text, used, top = injection(d, m, prompt, ss)
+                info: Dict[str, Any] = {}
+                text, used, top = injection(d, m, prompt, ss, info=info)
                 if text:
                     ss["injected"] = list(ss["injected"]) + used
                     ss["chars"] = int(ss.get("chars") or 0) + len(text)
                     st["chars"] = int(st.get("chars") or 0) + len(text)
                     st["injections"] = int(st.get("injections") or 0) + 1
                     out = json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}})
-                    note_event(d, m, "snippets", sid, chars=len(text), refs=used, top_score=top)
+                    note_event(d, m, "snippets", sid, chars=len(text), refs=used, top_score=top, extra=info)
                 else:
-                    note_event(d, m, "skipped", sid, top_score=top)
+                    note_event(d, m, "skipped", sid, top_score=top, extra=info)
             ss["served"] = served + 1
             if ss["served"] >= int(num(m, "cold_prompts")):
                 ss["cold"] = False
@@ -1381,8 +1404,9 @@ def handle(event: Dict[str, Any], env: Optional[Dict[str, str]] = None) -> str:
     if name == "PostCompact":
         summary = event.get("compact_summary")
         if isinstance(summary, str) and summary.strip():
-            save_summary(d, m, sid, str(event.get("trigger") or ""), summary)
-            note_event(d, m, "summary_kept", sid, chars=len(summary))
+            trigger = str(event.get("trigger") or "")
+            save_summary(d, m, sid, trigger, summary)
+            note_event(d, m, "summary_kept", sid, chars=len(summary), extra={"trigger": trigger, "summary_chars": len(summary)})
         go_cold(ss)
         rebuild_master(d, project, cfg, st)
         save_state(d, st, m)
@@ -1415,6 +1439,26 @@ def handle(event: Dict[str, Any], env: Optional[Dict[str, str]] = None) -> str:
         rebuild_master(d, project, cfg, st)
     save_state(d, st, m)
     return ""
+
+
+def record_error(event: Any, error: BaseException, env: Optional[Dict[str, str]] = None) -> None:
+    """The hook script caught an unexpected error: when this project already has a store folder, keep one line saying
+    which hook event it was and the error's CLASS name (never its message, which could hold a path or text). Prints
+    nothing, raises nothing."""
+    try:
+        if not isinstance(event, dict):
+            return
+        project = project_of(event, env)
+        cfg = project_cfg(project)
+        d = store_of(project, env)
+        if not enabled(cfg) or not d.is_dir():
+            return
+        name = str(event.get("hook_event_name") or "")
+        name = name if name in ("UserPromptSubmit", "Stop", "PreCompact", "PostCompact", "SessionStart", "SessionEnd") else ""
+        cls = re.sub(r"[^A-Za-z0-9_]", "", type(error).__name__)[:60]
+        note_event(d, rules(cfg), "hook_error", str(event.get("session_id") or "")[:200], source=name, extra={"error": cls})
+    except Exception:  # noqa: BLE001  keeping a note must never break the session either
+        return
 
 
 # ---- reading Claude Code's own records (optional extras only) ----------------------------------------------------
@@ -1693,14 +1737,302 @@ def status_answer(project: pathlib.Path, cfg: Dict[str, Any], transcript: Option
             "truth": word(m, "truth"), "metrics": met, "lines": lines}
 
 
+# ---- the monthly proof check -------------------------------------------------------------------------------------
+
+MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+CHECKS = "checks"
+
+
+def pnum(m: Dict[str, Any], key: str) -> float:
+    p = m.get("proof")
+    v = p.get(key) if isinstance(p, dict) else None
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+        return v
+    return shipped()["proof"][key]
+
+
+def pstrings(m: Dict[str, Any], key: str) -> List[str]:
+    p = m.get("proof")
+    v = p.get(key) if isinstance(p, dict) else None
+    if isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+        return v
+    return list(shipped()["proof"][key])
+
+
+def list_stores(env: Optional[Dict[str, str]] = None) -> List[pathlib.Path]:
+    """Every memory store under the machine's memory folder: a folder that holds one of the store's own files. Other
+    folders (the saved checks, anything a person put there) are passed over."""
+    root = memory_root(env)
+    try:
+        subs = sorted(p for p in root.iterdir() if p.is_dir() and p.name != CHECKS)
+    except OSError:
+        return []
+    return [p for p in subs if any((p / n).is_file() for n in (EXCHANGES, SUMMARIES, EVENTS, STATE))]
+
+
+def _num_field(e: Dict[str, Any], key: str) -> Optional[float]:
+    v = e.get(key)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _own_words(prompt: str, m: Dict[str, Any], stop: Set[str]) -> Dict[str, str]:
+    """The words of a prompt that could say what it is about: search word -> the word as written."""
+    out: Dict[str, str] = {}
+    for raw in TOKEN.findall(PATHLIKE.sub(" ", URL.sub(" ", prompt)).lower()):
+        raw = raw.strip("_")
+        if len(raw) < 3 or raw.isdigit():
+            continue
+        t = tokens(raw, stop, True)
+        if t and len(t[0]) >= 3:
+            out.setdefault(t[0], raw)
+    return out
+
+
+def _store_check(d: pathlib.Path, m: Dict[str, Any], month: str, sample: int) -> Dict[str, Any]:
+    """Every figure of one store, read from its files. Nothing is written (the search index is built in memory)."""
+    exs = [e for e in read_all(d / EXCHANGES) if isinstance(e.get("id"), int)]
+    sums = read_all(d / SUMMARIES)
+    ev = read_all(d / EVENTS)
+    n = len(exs)
+    out: Dict[str, Any] = {"key": d.name, "exchanges": n, "sessions": len({str(e.get("session") or "") for e in exs}),
+                           "days": len({str(e.get("ts") or "")[:10] for e in exs if e.get("ts")}),
+                           "summaries": len(sums), "summaries_auto": sum(1 for r in sums if r.get("trigger") == "auto"),
+                           "summaries_manual": sum(1 for r in sums if r.get("trigger") == "manual")}
+    # events
+    gap = float(pnum(m, "near_miss_gap"))
+    pending: Set[str] = set()
+    used_after: Set[str] = set()
+    errors: List[Dict[str, Any]] = []
+    cold = put = alone = measured = near = 0
+    for e in ev:
+        kind, sid = e.get("kind"), str(e.get("session") or "")
+        if kind == "summary_kept" and e.get("trigger") == "auto":
+            pending.add(sid)
+        elif kind in ("snippets", "skipped"):
+            cold += 1
+            if sid in pending:
+                used_after.add(sid)
+            if kind == "snippets":
+                put += len(e.get("ids") or []) + int(e.get("parts") or 0)
+            else:
+                alone += 1
+            cover, bar, subj = _num_field(e, "cover"), _num_field(e, "bar"), _num_field(e, "subject")
+            if cover is not None and bar is not None and subj is not None:
+                measured += 1
+                if kind == "skipped" and subj >= 2 and bar - gap - 1e-9 <= cover < bar:
+                    near += 1
+        elif kind == "hook_error":
+            errors.append({"ts": str(e.get("ts") or ""), "source": str(e.get("source") or ""), "error": str(e.get("error") or "")})
+    out.update({"auto_sessions": sorted(used_after), "cold": cold, "put_back": put, "left_alone": alone,
+                "measured": measured, "near_misses": near, "lacking": cold - measured, "hook_errors": errors,
+                "summary_events": {"auto": sum(1 for e in ev if e.get("kind") == "summary_kept" and e.get("trigger") == "auto"),
+                                   "manual": sum(1 for e in ev if e.get("kind") == "summary_kept" and e.get("trigger") == "manual"),
+                                   "unknown": sum(1 for e in ev if e.get("kind") == "summary_kept" and e.get("trigger") not in ("auto", "manual"))}})
+    # topics
+    topics = group_topics(exs, m) if exs else []
+    labels = [tp["label"] for tp in topics if tp.get("label")]
+    out.update({"topics": len(topics), "other": sum(len(tp["members"]) for tp in topics if not tp.get("label")),
+                "topic_titles": [f"{tp['title']} ({len(tp['members'])})" for tp in topics[:12]],
+                "repeated_labels": sum(1 for lab, c in _tally(labels).items() if c > 1)})
+    # own words, and unrelated prompts, both against an index built in memory
+    stop = topic_stop(m)
+    out.update({"self_tried": 0, "self_top3": 0, "self_top5": 0, "off_tried": 0, "off_got": 0})
+    if not exs or not has_memory(d):
+        return out
+    idx = load_index(d, m, write=False)
+    words = {e["id"]: _own_words(str(e.get("prompt") or ""), m, stop) for e in exs}
+    df: Dict[str, int] = {}
+    for w in words.values():
+        for t in w:
+            df[t] = df.get(t, 0) + 1
+    idf = {t: math.log(1 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()}
+    lo, hi = int(pnum(m, "words_min")), int(pnum(m, "words_max"))
+    queries: Dict[int, str] = {}
+    for i, w in words.items():
+        if len(w) >= lo:
+            pick = sorted(w, key=lambda t: (-idf[t], t))[:hi]
+            queries[i] = " ".join(w[t] for t in pick)
+    ids = sorted(queries)
+    if n >= int(pnum(m, "min_exchanges")) and len(ids) > sample:
+        ids = sorted(random.Random(f"{month}|{d.name}").sample(ids, sample))
+    for i in ids:
+        ranked = [h["id"] for h in search(d, m, queries[i], 5, idx=idx) if h["kind"] == "exchange"]
+        out["self_tried"] += 1
+        out["self_top3"] += 1 if i in ranked[:3] else 0
+        out["self_top5"] += 1 if i in ranked[:5] else 0
+    for q in pstrings(m, "off_subject_prompts"):
+        ss = {"source": "clear", "cold": True, "served": 0, "injected": [], "pending": None, "chars": 0}   # throwaway
+        text, _, _ = injection(d, m, q, ss, idx=idx)
+        out["off_tried"] += 1
+        out["off_got"] += 1 if text else 0
+    return out
+
+
+def _tally(items: List[str]) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for x in items:
+        out[x] = out.get(x, 0) + 1
+    return out
+
+
+def _pct(x: float) -> str:
+    return f"{round(x * 100)}%"
+
+
+def proof_check(stores: List[pathlib.Path], m: Dict[str, Any], month: str, sample: int = 0, today: str = "") -> Dict[str, Any]:
+    """The monthly check as data: figures read from the saved files of `stores`, and the four verdicts."""
+    sample = int(sample) if sample and sample > 0 else int(pnum(m, "sample"))
+    per = [_store_check(d, m, month, sample) for d in stores]
+    tot = lambda k: sum(int(s[k]) for s in per)  # noqa: E731
+    ex = tot("exchanges")
+    errors = [dict(e, store=s["key"]) for s in per for e in s["hook_errors"]]
+    month_errors = [e for e in errors if e["ts"][:7] == month]
+    sessions_ok = sum(len(s["auto_sessions"]) for s in per)
+    measured, near = tot("measured"), tot("near_misses")
+    rate = near / measured if measured else 1.0
+    tried, top3, top5 = tot("self_tried"), tot("self_top3"), tot("self_top5")
+    top3_share = top3 / tried if tried else 0.0
+    other = tot("other")
+    other_share = other / ex if ex else 0.0
+    repeated = tot("repeated_labels")
+    off_tried, off_got = tot("off_tried"), tot("off_got")
+    labels = [t for s in per for t in s["topic_titles"]]
+    # 1. long chats
+    need1 = int(pnum(m, "auto_compactions"))
+    if sessions_ok >= need1 and not month_errors:
+        v1, why1, todo1 = "proven", word(m, "pc_r1_proven", n=sessions_ok, month=month), word(m, "pc_todo_1_proven")
+    else:
+        why1 = word(m, "pc_r1_not_yet" if sessions_ok < need1 else "pc_r1_enough", n=sessions_ok, need=need1)
+        todo1 = word(m, "pc_todo_1_not_yet")
+        if month_errors:
+            why1 += word(m, "pc_r1_errors", errors=count(m, len(month_errors), "error"), month=month)
+            todo1 = word(m, "pc_todo_1_errors")
+        v1 = "not yet"
+    # 2. topic names: always a person's look
+    hint_ok = other_share <= float(pnum(m, "other_share")) and repeated == 0
+    hint = word(m, "pc_hint_ok" if hint_ok else "pc_hint_bad", other=_pct(other_share), limit=_pct(float(pnum(m, "other_share"))),
+                repeated=count(m, repeated, "label"))
+    why2 = word(m, "pc_r2", labels="; ".join(labels) or "-", hint=hint) if labels or ex else word(m, "pc_r2_none")
+    # 3. reworded questions
+    need_cold, need_rate, need_top3 = int(pnum(m, "min_cold_prompts")), float(pnum(m, "near_miss_rate")), float(pnum(m, "self_top3"))
+    need_ex = int(pnum(m, "min_exchanges"))
+    missing: List[str] = []
+    if measured < need_cold:
+        missing.append(word(m, "pc_miss_cold", need=need_cold, have=measured))
+    if measured and rate > need_rate:
+        missing.append(word(m, "pc_miss_rate", limit=_pct(need_rate), have=_pct(rate)))
+    if ex < need_ex:
+        missing.append(word(m, "pc_miss_small", need=need_ex, have=ex))
+    elif top3_share < need_top3:
+        missing.append(word(m, "pc_miss_top3", limit=_pct(need_top3), have=_pct(top3_share)))
+    if off_got:
+        missing.append(word(m, "pc_miss_false", have=off_got))
+    rate_text = _pct(rate) if measured else "-"
+    top3_text = _pct(top3_share) if tried and ex >= need_ex else "-"
+    if not missing:
+        v3 = "proven"
+        why3 = word(m, "pc_r3_proven", cold=measured, near=near, rate=rate_text, top3=top3_text, false=off_got, tried=off_tried)
+    else:
+        v3 = "not yet"
+        why3 = word(m, "pc_r3_not_yet", cold=measured, rate=rate_text, top3=top3_text, false=off_got, missing="; ".join(missing))
+    verdicts = [
+        {"id": 1, "name": word(m, "pc_name_1"), "verdict": v1, "reason": why1, "todo": todo1},
+        {"id": 2, "name": word(m, "pc_name_2"), "verdict": "needs your look", "reason": why2, "todo": word(m, "pc_todo_2")},
+        {"id": 3, "name": word(m, "pc_name_3"), "verdict": v3, "reason": why3, "todo": word(m, "pc_todo_3")},
+        {"id": 4, "name": word(m, "pc_name_4"), "verdict": "needs your look", "reason": word(m, "pc_r4"), "todo": word(m, "pc_todo_4")}]
+    summaries = {"total": tot("summaries"), "auto": tot("summaries_auto"), "manual": tot("summaries_manual")}
+    summaries["unknown"] = summaries["total"] - summaries["auto"] - summaries["manual"]
+    figures = {"stores": len(per), "exchanges": ex, "sessions": tot("sessions"), "days": tot("days"), "summaries": summaries,
+               "hook_errors": len(errors), "hook_errors_month": len(month_errors),
+               "hook_error_kinds": sorted({f"{e['source'] or '?'} / {e['error'] or '?'}" for e in errors}),
+               "cold_prompts": tot("cold"), "snippets_put_back": tot("put_back"), "left_alone": tot("left_alone"),
+               "cold_measured": measured, "cold_lacking_fields": tot("lacking"), "near_misses": near, "near_miss_rate": round(rate, 3) if measured else None,
+               "auto_sessions_used": sessions_ok,
+               "self_retrieval": {"tried": tried, "top3": top3, "top5": top5, "top3_share": round(top3_share, 3) if tried else None,
+                                  "top5_share": round(top5 / tried, 3) if tried else None},
+               "off_subject": {"tried": off_tried, "got_lines": off_got},
+               "topics": tot("topics"), "other": other, "other_share": round(other_share, 3), "repeated_labels": repeated,
+               "topic_labels": labels}
+    return {"ok": True, "month": month, "date": today, "stores": [s["key"] for s in per], "figures": figures, "verdicts": verdicts,
+            "per_store": [{k: v for k, v in s.items() if k not in ("auto_sessions", "hook_errors")} for s in per]}
+
+
+def proof_lines(res: Dict[str, Any], m: Dict[str, Any]) -> List[str]:
+    """The check as a plain-words page (markdown): the four verdicts first, then the numbers, how they were measured and
+    the honest limits. Only counts and topic labels; no conversation text."""
+    f = res["figures"]
+    L_: List[str] = [f"# {word(m, 'pc_title', month=res['month'])}", "", word(m, "pc_intro", date=res["date"]), "",
+                     f"## {word(m, 'pc_head_verdicts')}", ""]
+    for v in res["verdicts"]:
+        L_ += [f"- **{v['name']}: {v['verdict']}.** {v['reason']}", f"  {word(m, 'pc_todo', todo=v['todo'])}"]
+    sm, se, of = f["summaries"], f["self_retrieval"], f["off_subject"]
+    L_ += ["", f"## {word(m, 'pc_head_numbers')}", ""]
+    L_.append("- " + word(m, "pc_n_stores", stores=f["stores"], ex=count(m, f["exchanges"], "exchange"),
+                          sessions=count(m, f["sessions"], "session"), days=count(m, f["days"], "day")))
+    L_.append("- " + word(m, "pc_n_summaries", total=sm["total"], auto=sm["auto"], manual=sm["manual"], unknown=sm["unknown"]))
+    L_.append("- " + word(m, "pc_n_errors", total=f["hook_errors"], month_n=f["hook_errors_month"], month=res["month"]))
+    if f["hook_error_kinds"]:
+        L_.append("- " + word(m, "pc_n_error_kinds", kinds="; ".join(f["hook_error_kinds"][:20])))
+    L_.append("- " + word(m, "pc_n_cold", cold=f["cold_prompts"], put=f["snippets_put_back"], alone=f["left_alone"]))
+    L_.append("- " + word(m, "pc_n_near", near=f["near_misses"], measured=f["cold_measured"], gap=_pct(float(pnum(m, "near_miss_gap"))),
+                          lack=f["cold_lacking_fields"]))
+    L_.append("- " + word(m, "pc_n_auto", n=f["auto_sessions_used"], need=int(pnum(m, "auto_compactions"))))
+    L_.append("- " + (word(m, "pc_n_self", tested=se["tried"], top3=_pct(se["top3_share"]), top5=_pct(se["top5_share"]))
+                      if se["tried"] else word(m, "pc_n_self_none")))
+    L_.append("- " + word(m, "pc_n_false", tried=of["tried"], got=of["got_lines"]))
+    L_.append("- " + word(m, "pc_n_topics", topics=count(m, f["topics"], "topic"), other=f["other"], ex=f["exchanges"],
+                          share=_pct(f["other_share"]), repeated=f["repeated_labels"]))
+    if f["topic_labels"]:
+        L_.append("- " + word(m, "pc_n_labels", labels="; ".join(f["topic_labels"][:36])))
+    L_ += ["", f"## {word(m, 'pc_head_how')}", ""]
+    tried = len(pstrings(m, "off_subject_prompts"))
+    for k in ("pc_how_1", "pc_how_2", "pc_how_3", "pc_how_4", "pc_how_5", "pc_how_6"):
+        L_.append("- " + word(m, k, gap=_pct(float(pnum(m, "near_miss_gap"))), sample=int(pnum(m, "sample")),
+                              wmin=int(pnum(m, "words_min")), wmax=int(pnum(m, "words_max")), tried=tried))
+    L_ += ["", f"## {word(m, 'pc_head_limits')}", ""]
+    L_ += ["- " + word(m, k) for k in ("pc_lim_1", "pc_lim_2", "pc_lim_3", "pc_lim_4")]
+    return L_
+
+
+def proof_command(project: pathlib.Path, cfg: Dict[str, Any], every: bool, report: Optional[str], sample: int, month: str,
+                  env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """`router.py memory check`: reads the saved files only; writes only the report file, and only with `report`."""
+    m = rules(cfg)
+    today = datetime.date.today()
+    month = month or today.strftime("%Y-%m")
+    if not MONTH.match(month):
+        return {"ok": False, "lines": [word(m, "pc_bad_month")]}
+    if every:
+        stores = list_stores(env)
+    else:
+        d = store_of(project, env)
+        stores = [d] if d in list_stores(env) else []
+    if not stores:
+        return {"ok": True, "empty": True, "month": month, "stores": [], "lines": [word(m, "pc_nothing")]}
+    res = proof_check(stores, m, month, sample, today.isoformat())
+    lines = proof_lines(res, m)
+    out: Dict[str, Any] = {"ok": True, "empty": False, **res, "lines": lines}
+    if report is not None:
+        path = memory_root(env) / CHECKS / f"{today.isoformat()}.md"
+        if report:
+            given = pathlib.Path(report).expanduser()
+            path = given / f"{today.isoformat()}.md" if given.is_dir() else given
+        write_text(path, "\n".join(lines) + "\n")
+        out.update({"report": str(path), "report_url": path.resolve().as_uri()})
+        out["lines"] = lines + ["", word(m, "pc_saved", path=path), word(m, "pc_open", url=path.resolve().as_uri())]
+    return out
+
+
 def command(action: str, project: pathlib.Path, cfg: Dict[str, Any], query: str = "", n: int = 5, open_it: bool = False,
             transcript: Optional[pathlib.Path] = None, session: str = "", yes: bool = False, every: bool = False,
-            env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+            env: Optional[Dict[str, str]] = None, report: Optional[str] = None, sample: int = 0, month: str = "") -> Dict[str, Any]:
     """`router.py memory ...`: the answer as a dict with `ok` and `lines` (what the screen shows) and the facts."""
     m = rules(cfg)
     d = store_of(project, env)
     if action == "status":
         return status_answer(project, cfg, transcript, env)
+    if action == "check":
+        return proof_command(project, cfg, every, report, sample, month, env)
     if action == "search":
         if not query.strip():
             return {"ok": False, "hits": [], "lines": [word(m, "search_empty")]}

@@ -779,7 +779,8 @@ def main() -> int:
           "a snippet event holds the characters, the exchange ids and the best score; put_back adds them up", (snip, mt10["put_back"]))
     texts = [str(r.get(k)) for r in records(p10) for k in ("prompt", "answer")]
     raw10 = (L.store_of(p10) / L.EVENTS).read_text(encoding="utf-8")
-    check(all(set(e) <= {"kind", "ts", "session", "source", "chars", "ids", "parts", "top_score"} for e in ev10)
+    check(all(set(e) <= {"kind", "ts", "session", "source", "chars", "ids", "parts", "top_score", "cover", "bar", "subject", "store",
+                         "trigger", "summary_chars", "error"} for e in ev10)
           and not any(t[:30] in raw10 for t in texts) and "intraday" not in raw10,
           "events.jsonl holds numbers and ids only, never prompt or answer text")
     lines10 = mt10["lines"]
@@ -889,6 +890,213 @@ def main() -> int:
     check("Fridays" in got_f, "in a store of two exchanges a prompt with filler words (one short line, else say unknown) still gets the right exchange back", got_f[:160])
     check(L.cover_bar(m, 3) < 0.4 and abs(L.cover_bar(m, 300) - float(m["min_cover"])) < 1e-9 and L.cover_bar(m, 5000) == L.cover_bar(m, 300),
           "the coverage bar rises with the store: low for a few exchanges, the full bar from `cover_full_at` texts")
+
+    print("== the monthly proof check: more evidence in the events")
+    ev_all = records(p9, L.EVENTS)
+    sk9 = [e for e in ev_all if e["kind"] == "skipped"][0]
+    sum9 = [e for e in ev_all if e["kind"] == "summary_kept"][0]
+    check(isinstance(sk9.get("cover"), float) and isinstance(sk9.get("bar"), float) and isinstance(sk9.get("subject"), int)
+          and isinstance(sk9.get("store"), int) and sk9["store"] > 0 and 0 <= sk9["cover"] <= 1 and sk9["bar"] >= float(m["min_cover_small"]) - 1e-9,
+          "a skipped event carries cover, bar, subject and store", sk9)
+    check(snip[0]["cover"] >= snip[0]["bar"] and snip[0]["subject"] >= 2 and snip[0]["store"] >= 24,
+          "a snippets event carries them too, and its cover reached the bar", snip[0])
+    check(sum9.get("trigger") == "auto" and sum9.get("summary_chars") == 400, "a summary_kept event carries the trigger and the summary's size", sum9)
+    # a hook that fails: one numbers-only line, nothing printed, exit 0
+    import memory_hook  # noqa: E402
+    p12 = new_project("hookerr")
+    turn(p12, "tell me about the quarterly report layout", "ok")
+    secret = "SECRET-MESSAGE /Users/someone/private.txt"
+
+    class _In:
+        buffer = io.BytesIO(b"")
+    real_handle, real_stdin, real_stdout = L.handle, sys.stdin, sys.stdout
+
+    def boom(event: Any, env: Any = None) -> str:
+        raise RuntimeError(secret)
+
+    def run_failing(event: Dict[str, Any]) -> Any:
+        sink = io.StringIO()
+        try:
+            L.handle = boom  # type: ignore[assignment]
+            _In.buffer = io.BytesIO(json.dumps(event).encode("utf-8"))
+            sys.stdin, sys.stdout = _In(), sink  # type: ignore[assignment]
+            return memory_hook.main(), sink.getvalue()
+        finally:
+            L.handle, sys.stdin, sys.stdout = real_handle, real_stdin, real_stdout
+    rc, said = run_failing(ev("UserPromptSubmit", p12, "he1", prompt="hello there my friend"))
+    he = [e for e in records(p12, L.EVENTS) if e["kind"] == "hook_error"]
+    raw12 = (L.store_of(p12) / L.EVENTS).read_text(encoding="utf-8")
+    check(rc == 0 and said == "" and len(he) == 1 and he[0].get("error") == "RuntimeError"
+          and he[0].get("source") == "UserPromptSubmit" and "SECRET" not in raw12 and "private" not in raw12,
+          "a hook that fails prints nothing, exits 0 and keeps one line with the event name and the error class only", he)
+    p13 = new_project("hookerr-none")
+    rc13, said13 = run_failing(ev("Stop", p13, "he2", last_assistant_message="x"))
+    check(rc13 == 0 and said13 == "" and not L.store_of(p13).exists(), "a failure in a project with no store folder writes nothing")
+    p14 = new_project("hookerr-cap")
+    turn(p14, "tell me about the quarterly report layout", "ok")
+    with_rules(p14, {"events_max": 4})
+    for i in range(9):
+        L.record_error(ev("Stop", p14, "cap"), ValueError("x" * 50))
+    cap14 = records(p14, L.EVENTS)
+    check(len(cap14) == 4 and all(e["kind"] == "hook_error" and e["error"] == "ValueError" for e in cap14), "hook_error events obey events_max")
+    old14 = L.store_of(p14) / "old-events"
+    L.write_text(L.store_of(p14) / L.EVENTS, '{"kind":"skipped","ts":"2026-11-01T10:00:00+00:00","session":"o","chars":0,"ids":[],"parts":0,"top_score":0.5}\n')
+    check(L.command("status", p14, cfg)["metrics"]["put_back"]["prompts_left_alone"] == 1, "an event from before the new fields still reads")
+
+    print("== the monthly proof check: the command")
+    machine = router.machine_dir()
+    month = "2026-12"
+    today_month = time.strftime("%Y-%m")
+
+    def uniq(i: int, k: int) -> str:
+        return f"zx{i}q{k}"
+
+    def make_store(name: str, n: int, same_prompt: bool = False, sessions: int = 3) -> pathlib.Path:
+        pr = new_project(name)
+        d = L.store_of(pr)
+        d.mkdir(parents=True, exist_ok=True)
+        with (d / L.EXCHANGES).open("wb") as fh:
+            for i in range(1, n + 1):
+                prompt = ("alpha beta gamma delta epsilon zeta theta" if same_prompt
+                          else "please look at " + " ".join(uniq(i, k) for k in range(6)) + " again")
+                rec = L.make_exchange(m, f"s{i % sessions}", prompt, f"The answer about {uniq(i, 9)} was noted. " + "More text. " * (i % 5 + 1),
+                                      f"2026-12-{1 + i % 5:02d}T10:00:00+00:00")
+                fh.write((json.dumps({"id": i, **rec}) + "\n").encode("utf-8"))
+        return pr
+
+    def event(d: pathlib.Path, kind: str, sid: str, **kw: Any) -> None:
+        L.note_event(d, m, kind, sid, chars=kw.pop("chars", 0), extra=kw)
+
+    def skip(d: pathlib.Path, sid: str, n: int, cover: float = 0.2, subject: int = 3) -> None:
+        for _ in range(n):
+            event(d, "skipped", sid, cover=cover, bar=0.65, subject=subject, store=60)
+
+    pa = make_store("proofA", 60)
+    da = L.store_of(pa)
+    for sid in ("a1", "a2", "a3"):
+        event(da, "summary_kept", sid, trigger="auto", summary_chars=900)
+        skip(da, sid, 7)
+    event(da, "summary_kept", "m1", trigger="manual", summary_chars=500)
+    skip(da, "m1", 1)
+    skip(da, "a1", 3, cover=0.55)                              # three near misses (0.10 under the bar, 3 subject words)
+    skip(da, "a1", 1, cover=0.55, subject=1)                   # one subject word only: not counted
+    for _ in range(10):
+        event(da, "snippets", "a2", chars=500, cover=0.9, bar=0.65, subject=3, store=60)
+    for _ in range(5):
+        event(da, "skipped", "old")                            # recorded before the numbers were kept
+    snapshot = lambda: {str(f.relative_to(ISOLATED)): (f.stat().st_size, f.stat().st_mtime_ns)  # noqa: E731
+                        for f in ISOLATED.rglob("*") if f.is_file()}
+    before = snapshot()
+    t0 = time.perf_counter()
+    res = L.proof_check([da], m, month, 0, "2026-12-05")
+    t_chk = time.perf_counter() - t0
+    check(before == snapshot() and not (da / L.INDEX).exists(), "the check changes nothing on disk (not even the search cache)")
+    fg = res["figures"]
+    check(fg["exchanges"] == 60 and fg["sessions"] == 3 and fg["days"] == 5 and fg["stores"] == 1, "evidence: exchanges, sessions, days covered", fg)
+    check(fg["cold_prompts"] == 21 + 1 + 3 + 1 + 10 + 5 and fg["left_alone"] == 21 + 1 + 3 + 1 + 5 and fg["cold_measured"] == 21 + 1 + 3 + 1 + 10
+          and fg["cold_lacking_fields"] == 5 and fg["near_misses"] == 3 and fg["snippets_put_back"] == 0,
+          "evidence: cold prompts, left alone, near misses (one-subject-word prompts and old events not counted), old events counted apart", fg)
+    se = fg["self_retrieval"]
+    check(se["tried"] == 60 and se["top3"] == 60 and se["top5"] == 60 and fg["off_subject"] == {"tried": 20, "got_lines": 0},
+          "self-retrieval finds every exchange by its own words, and no unrelated prompt gets lines", (se, fg["off_subject"]))
+    check(L.proof_check([da], m, month, 0, "x")["figures"] == fg, "the same month gives the same figures")
+    r10, r10b = L.proof_check([da], m, month, 10, "x"), L.proof_check([da], m, month, 10, "x")
+    check(r10["figures"]["self_retrieval"]["tried"] == 10 and r10["figures"] == r10b["figures"],
+          "--sample limits the exchanges tried, the same ones each time")
+    pc = make_store("proofC", 30)
+    check(L.proof_check([L.store_of(pc)], m, month, 10, "x")["figures"]["self_retrieval"]["tried"] == 30,
+          "a store under min_exchanges is tried whole")
+    vd = {v["id"]: v for v in res["verdicts"]}
+    check(vd[1]["verdict"] == "proven" and "3 long chats" in vd[1]["reason"], "long chats: proven with three auto sessions used afterwards", vd[1])
+    check(vd[3]["verdict"] == "proven" and "proxy" in vd[3]["reason"], "reworded questions: proven when every number is met, and still says it is a proxy", vd[3])
+    check(vd[2]["verdict"] == "needs your look" and vd[4]["verdict"] == "needs your look" and "screenshot" in vd[4]["todo"]
+          and "Machine hint" in vd[2]["reason"], "topic names and narrow panels always need a person", (vd[2], vd[4]))
+    # long chats: not yet with two sessions, not yet with an error this month, not blocked by an error of another month
+    pb = make_store("proofB", 60, same_prompt=True)
+    db = L.store_of(pb)
+    for sid in ("b1", "b2"):
+        event(db, "summary_kept", sid, trigger="auto", summary_chars=900)
+        skip(db, sid, 2)
+    event(db, "summary_kept", "b3", trigger="auto", summary_chars=900)       # no checked prompt after it
+    event(db, "skipped", "b4", cover=0.2, bar=0.65, subject=3, store=60)     # a prompt without a compaction before it
+    resb = L.proof_check([db], m, month, 0, "x")
+    vb = {v["id"]: v for v in resb["verdicts"]}
+    check(vb[1]["verdict"] == "not yet" and "2 of the 3" in vb[1]["reason"], "long chats: not yet, with the count so far", vb[1])
+    check(vb[3]["verdict"] == "not yet" and "Missing" in vb[3]["reason"] and "cold prompts" in vb[3]["reason"] and "top 3" in vb[3]["reason"]
+          and resb["figures"]["self_retrieval"]["top3_share"] < 0.5, "reworded questions: not yet, with what is missing and the numbers", vb[3])
+    L.record_error(ev("Stop", pa, "x"), KeyError("secret"))
+    err = L.proof_check([da], m, today_month, 0, "x")
+    check(err["verdicts"][0]["verdict"] == "not yet" and "error" in err["verdicts"][0]["reason"] and err["figures"]["hook_errors_month"] == 1
+          and err["figures"]["hook_error_kinds"] == ["Stop / KeyError"], "long chats: a memory error this month blocks it, and the report names its kind", err["verdicts"][0])
+    check(L.proof_check([da], m, "2020-01", 0, "x")["verdicts"][0]["verdict"] == "proven", "an error of another month does not block it")
+    m2 = {**m, "proof": {**m["proof"], "off_subject_prompts": [f"please look at {uniq(5, 0)} {uniq(5, 1)} {uniq(5, 2)} {uniq(5, 3)} again"]}}
+    fi = L.proof_check([da], m2, month, 0, "x")
+    check(fi["figures"]["off_subject"]["got_lines"] == 1 and fi["verdicts"][2]["verdict"] == "not yet" and "unrelated" in fi["verdicts"][2]["reason"],
+          "reworded questions: an unrelated prompt that gets lines stops it", fi["verdicts"][2])
+    # several stores, folders that are not stores, nothing saved
+    (machine / "memory" / "notes").mkdir(parents=True, exist_ok=True)
+    (machine / "memory" / "notes" / "readme.txt").write_text("not a store", encoding="utf-8")
+    (machine / "memory" / "checks").mkdir(exist_ok=True)
+    check([p.name for p in L.list_stores()].count("notes") == 0 and "checks" not in [p.name for p in L.list_stores()]
+          and {L.store_of(pa).name, L.store_of(pb).name} <= {p.name for p in L.list_stores()}, "--all lists stores only")
+    allr = L.command("check", pa, cfg, every=True, month=month)
+    stores_n = len(L.list_stores())
+    check(allr["ok"] and allr["figures"]["stores"] == stores_n and allr["figures"]["exchanges"] >= 120 and allr["figures"]["cold_prompts"] >= fg["cold_prompts"],
+          "--all adds up every store", allr["figures"])
+    none = L.command("check", new_project("nothing-here"), cfg)
+    check(none["ok"] and none["lines"] == [L.word(m, "pc_nothing")] and L.word(m, "pc_nothing").startswith("Nothing saved yet"), "no memory at all: one plain sentence", none)
+    bad = L.command("check", pa, cfg, month="2026-13")
+    check(not bad["ok"] and "2026-12" in bad["lines"][0], "a month that is not YYYY-MM is refused")
+
+    print("== the monthly proof check: the report and the command line")
+    env_cli = {**os.environ, "CLAUDE_PROJECT_DIR": str(pa), "MODEL_EFFORT_ROUTER_HOME": str(machine), "PYTHONIOENCODING": "utf-8"}
+    cli = [sys.executable, "-I", str(ROOT / "scripts" / "router.py"), "memory", "check"]
+    before = snapshot()
+    plain_run = subprocess.run(cli + ["--month", month], capture_output=True, env=env_cli, cwd=str(pa))
+    check(plain_run.returncode == 0 and before == snapshot() and b"proven" in plain_run.stdout,
+          "without --report nothing is written", plain_run.stdout[:200])
+    mine = pathlib.Path(tempfile.mkdtemp(prefix="check-report-")) / "page.md"
+    run_r = subprocess.run(cli + ["--month", month, "--report", str(mine)], capture_output=True, env=env_cli, cwd=str(pa))
+    out_r = run_r.stdout.decode("utf-8", "replace")
+    after_r = snapshot()
+    check(run_r.returncode == 0 and mine.is_file() and str(mine) in out_r and mine.resolve().as_uri() in out_r
+          and set(after_r) == set(before), "--report PATH writes that one file and prints its path and file:// address", out_r[-300:])
+    run_d = subprocess.run(cli + ["--all", "--month", month, "--report"], capture_output=True, env=env_cli, cwd=str(pa))
+    dflt = machine / "memory" / "checks" / (time.strftime("%Y-%m-%d") + ".md")
+    check(run_d.returncode == 0 and dflt.is_file() and str(dflt) in run_d.stdout.decode("utf-8", "replace"),
+          "--report alone writes memory/checks/<date>.md in the machine's folder")
+    page = dflt.read_text(encoding="utf-8")
+    mon = re.compile(r"tokens saved|saved tokens|saved \d[\d,]* tokens|\$|USD|₹|€|\bcost|\bprice", re.I)
+    texts_a = [str(r.get(k)) for r in records(pa) for k in ("prompt", "answer")]
+    check(page.startswith("# Memory proof check, 2026-12") and page.index("The four things") < page.index("The numbers") < page.index("How these were measured")
+          < page.index("The honest limits") and all(w in page for w in ("not yet", "needs your look"))
+          and "{" not in page and "upper bound" in page and "only known if you tell me" in page,
+          "the report: four verdicts first, then the numbers, how they were measured, the limits; no placeholder left", page[:400])
+    check(not mon.search(page) and not mon.search(plain_run.stdout.decode("utf-8", "replace")), "the report has no money and no tokens-saved figure")
+    check(not any(t[:30] in page for t in texts_a if t) and "The answer about" not in page and "please look at" not in page,
+          "the report holds no conversation text, only counts and topic labels")
+    js = subprocess.run(cli + ["--month", month, "--json", "--sample", "5"], capture_output=True, env=env_cli, cwd=str(pa))
+    jd = json.loads(js.stdout.decode("utf-8"))
+    check(js.returncode == 0 and jd["figures"]["self_retrieval"]["tried"] == 5 and [v["id"] for v in jd["verdicts"]] == [1, 2, 3, 4],
+          "--json prints the same as data; --sample is passed on", list(jd))
+    empty_home = pathlib.Path(tempfile.mkdtemp(prefix="check-empty-"))
+    run_e = subprocess.run(cli + ["--all", "--report"], capture_output=True, env={**env_cli, "MODEL_EFFORT_ROUTER_HOME": str(empty_home)}, cwd=str(pa))
+    check(run_e.returncode == 0 and L.word(m, "pc_nothing") in run_e.stdout.decode("utf-8", "replace") and not (empty_home / "memory" / "checks").exists(),
+          "with no memory at all it says so, exits 0 and writes no report")
+    shutil.rmtree(str(empty_home), ignore_errors=True)
+    shutil.rmtree(str(mine.parent), ignore_errors=True)
+
+    print("== the monthly proof check: speed with 5,000 exchanges")
+    pbig = make_store("proofbig", 5000, sessions=40)
+    dbig = L.store_of(pbig)
+    for i in range(30):
+        skip(dbig, f"big{i % 3}", 1)
+    t0 = time.perf_counter()
+    rbig = L.proof_check([dbig], m, month, 0, "x")
+    t_big = time.perf_counter() - t0
+    check(t_big < 30 and rbig["figures"]["self_retrieval"]["tried"] == 200 and rbig["figures"]["self_retrieval"]["top3"] >= 195 and not (dbig / L.INDEX).exists(),
+          f"the check on 5,000 exchanges takes {t_big:.1f} s (limit 30), tries 200 exchanges, writes nothing", rbig["figures"]["self_retrieval"])
+    print(f"     monthly check: {t_chk * 1000:.0f} ms on 60 exchanges, {t_big:.1f} s on 5,000")
 
     print("== files and hooks")
     bad_names = [str(f) for f in (ISOLATED / "machine").rglob("*") if WINDOWS_BAD.search(f.name)]

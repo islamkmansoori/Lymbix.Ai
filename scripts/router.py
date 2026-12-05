@@ -137,7 +137,7 @@ def plugin_hooks() -> Dict[str, Any]:
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.17.0"
+VERSION = "0.17.1"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -5177,16 +5177,20 @@ def main(argv: List[str]) -> int:
     sv.add_argument("--json", action="store_true")
     mm = sub.add_parser("memory", help="Lymbix memory of this project's conversations, kept on this machine: `memory` "
                                        "(status), `memory search WORDS`, `memory master`, `memory on|off`, `memory import`, "
-                                       "`memory forget`")
+                                       "`memory forget`, `memory check` (a monthly proof check)")
     mm.add_argument("action", nargs="?", default="status",
-                    choices=("status", "search", "master", "on", "off", "import", "forget"))
+                    choices=("status", "search", "master", "on", "off", "import", "forget", "check"))
     mm.add_argument("query", nargs="*", help="with search: the words to look for")
     mm.add_argument("-n", type=int, default=5, help="with search: how many results (default 5)")
     mm.add_argument("--open", action="store_true", help="with master: open the index file")
     mm.add_argument("--transcript", type=pathlib.Path, help="a Claude Code record file (with status or import)")
     mm.add_argument("--session", default="", help="with import: the session whose record file to read")
     mm.add_argument("--yes", action="store_true", help="with forget: really delete")
-    mm.add_argument("--all", action="store_true", help="with forget: every project's memory on this machine")
+    mm.add_argument("--all", action="store_true", help="with forget or check: every project's memory on this machine")
+    mm.add_argument("--report", nargs="?", const="", default=None, metavar="PATH",
+                    help="with check: write the plain-words report (default: the machine's memory/checks folder)")
+    mm.add_argument("--sample", type=int, default=0, help="with check: exchanges tried per store (default: the rules' number)")
+    mm.add_argument("--month", default="", help="with check: the period, YYYY-MM (default: this month)")
     mm.add_argument("--json", action="store_true")
     rp = sub.add_parser("report", help="a short anonymous summary of what was saved here, to share if you choose: "
                                        "it prints a post and a link, and sends nothing")
@@ -5329,7 +5333,7 @@ def main(argv: List[str]) -> int:
             return 2
         here = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or pathlib.Path.cwd())
         out = lymbix_memory.command(a.action, here, cfg, " ".join(a.query), a.n, a.open, a.transcript, a.session,
-                                    a.yes, a.all)
+                                    a.yes, a.all, report=a.report, sample=a.sample, month=a.month)
         if a.json:
             print(json.dumps(out, indent=1))      # plain ASCII: any console can print it
         else:

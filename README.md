@@ -339,6 +339,51 @@ python3 scripts/router.py memory forget --yes      # delete this project's memor
 
 `memory off` writes `memory.enabled` in `.claude/model-router.local.json` and nothing else; what was saved stays until you `forget` it. Every number (how much is kept, when lines are added, the size limits) and every sentence is in the `memory` section of `config/default.json`. The memory comes with the plugin; a project's own copy (`share`) and the machine's copy (`link`) route subagents without it.
 
+### Checking that it works, every month
+
+Four things about memory could not be proven when it was released. `memory check` says, from the files memory already saved on your computer, whether each one is proven yet. It reads and counts; it changes nothing, sends nothing and shows no conversation text, only counts and topic labels.
+
+```
+python3 scripts/router.py memory check                 # this project: the four verdicts and the numbers
+python3 scripts/router.py memory check --all --report  # every project on this machine, and write the page to ~/.model-effort-router/memory/checks/<date>.md
+```
+
+Other options: `--report PATH` (write the page there), `--json` (the same as data), `--sample N` (exchanges tried per project, default 200), `--month YYYY-MM` (the period; it also decides which exchanges are sampled, so the same month gives the same figures).
+
+| Item | What the command measures | Verdict |
+|---|---|---|
+| **1. Long chats**: Claude Code compacting a long chat by itself (`auto`) with memory on, and memory working afterwards | Chats whose events show a compaction summary kept with the trigger `auto`, followed by at least one checked prompt of the same chat; memory errors logged this month | `proven` at 3 such chats and no error this month, otherwise `not yet` with the count |
+| **2. Topic names**: the labels in `master.md` are rough | The labels, the share in "Other" and labels that repeat (a hint only) | always `needs your look` |
+| **3. Reworded questions**: a question worded differently from what was saved can miss | Cold prompts memory left alone and how close they came (near misses); a search with 5 to 8 of each sampled exchange's own words; 20 unrelated prompts (none may get saved lines) | `proven` at 30 cold prompts with the new numbers, near misses at most 10%, own-words top 3 at least 90% and no unrelated prompt answered, otherwise `not yet` |
+| **4. Narrow panels**: the long sentences at the bottom of the Memory drawer at 360 to 420 px | Nothing: only a person with a screenshot can judge it | always `needs your look` |
+
+What the verdicts mean: `proven` only where a number can prove it, `not yet` where the numbers are not there yet (it says what is missing), `needs your look` where a person must judge. The own-words search uses an exchange's own words, so it is an upper bound for a reworded question, and a near miss is only a sign: a real miss is only known if you tell us. The thresholds are in `memory.proof` in `config/default.json`. Prompts recorded before 0.17.1 lack the new numbers and are counted apart.
+
+**Run it on the 1st of every month (example).** Memory never schedules anything for you. On a Mac you can use a LaunchAgent: save the example below as `~/Library/LaunchAgents/ai.lymbix.memory-check.plist`, change the path to your own `router.py`, then run `launchctl load ~/Library/LaunchAgents/ai.lymbix.memory-check.plist`. This is an example only; nothing here installs it for you.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>ai.lymbix.memory-check</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/path/to/router.py</string>
+    <string>memory</string>
+    <string>check</string>
+    <string>--all</string>
+    <string>--report</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Day</key><integer>1</integer><key>Hour</key><integer>9</integer></dict>
+</dict>
+</plist>
+```
+
+On Windows or Linux use your own scheduler (Task Scheduler, cron or a systemd timer) to run the same command.
+
 ## What you get, in numbers
 
 The key metric (cost per solved task on SWE-bench Verified), eight plain numbers a non-technical person can read, and how each one is made: **[KPIs and metrics](https://islamkmansoori.github.io/Lymbix.Ai/kpis.html)**. The page shows money in your own currency.

@@ -14,6 +14,7 @@ import sys
 
 
 def main() -> int:
+    event = None
     try:
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         import lymbix_memory
@@ -24,7 +25,11 @@ def main() -> int:
         if out:
             sys.stdout.buffer.write((out + "\n").encode("utf-8"))   # whatever the console's own encoding is
             sys.stdout.buffer.flush()
-    except Exception:  # noqa: BLE001  a hook must never break the session
+    except Exception as e:  # noqa: BLE001  a hook must never break the session
+        try:                    # keep the event's name and the error's class name, if this project has a store folder
+            lymbix_memory.record_error(event, e)
+        except Exception:  # noqa: BLE001
+            pass
         return 0
     return 0
 
