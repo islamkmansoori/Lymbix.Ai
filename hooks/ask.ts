@@ -1,10 +1,10 @@
 // Asks `scripts/router.py` and keeps what it answered. Two of its commands are run from here and no other:
 // `routing` (is routing on in this folder, the row's words, the switch) and `live` (the board), and `currency`
-// (the currency of the figures) when a person picks one.
+// (the currency of the figures) when a person picks one, and `memory on|off` (the memory switch of the board).
 // Nothing in this file decides or words anything, except the one sentence shown when no Python answers.
 import type { EngineInterface } from 'claude-code'
 
-import type { Activity, Board, Plan, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
+import type { Activity, Board, Memory, Plan, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
 import { getRow, keepLive, keepRouting, keepTrouble } from './state'
 
 const PYTHONS: readonly (readonly string[])[] = [['python3'], ['python'], ['py', '-3']]
@@ -103,6 +103,35 @@ const isDash = (value: unknown): value is Dash =>
   (value.mix === null || isBar(value.mix)) &&
   (value.gap === undefined || typeof value.gap === 'string')
 
+// Whether `memory` of the board is well formed: the words, the switch, the tiles and the bars the section is drawn from.
+const isMemory = (value: unknown): value is Memory =>
+  isRecord(value) &&
+  (value.state === 'on' || value.state === 'off') &&
+  typeof value.title === 'string' &&
+  typeof value.status === 'string' &&
+  typeof value.button === 'string' &&
+  typeof value.back === 'string' &&
+  typeof value.path === 'string' &&
+  typeof value.path_text === 'string' &&
+  isRecord(value.switch) &&
+  (value.switch.to === 'on' || value.switch.to === 'off') &&
+  typeof value.switch.label === 'string' &&
+  typeof value.switch.command === 'string' &&
+  Array.isArray(value.tiles) &&
+  value.tiles.every(one => isRecord(one) && typeof one.value === 'string' && typeof one.label === 'string' && typeof one.note === 'string') &&
+  Array.isArray(value.bars) &&
+  value.bars.every(
+    one =>
+      isRecord(one) &&
+      typeof one.label === 'string' &&
+      typeof one.text === 'string' &&
+      Array.isArray(one.pieces) &&
+      one.pieces.every((piece: unknown) => isRecord(piece) && isCells(piece.cells) && typeof piece.shade === 'number') &&
+      one.pieces.reduce((sum: number, piece: { cells: number }) => sum + piece.cells, 0) <= MOST_CELLS,
+  ) &&
+  Array.isArray(value.lines) &&
+  value.lines.every(one => typeof one === 'string')
+
 // `value` without the keys `names` that are not of the kind `isKind` accepts: each wrong field goes alone.
 const withoutBad = <T extends Record<string, unknown>>(value: T, isKind: Record<string, (one: unknown) => boolean>): T => {
   const rest: Record<string, unknown> = { ...value }
@@ -142,6 +171,12 @@ const tidyBoard = (board: Board): Board => {
 
   if (kept.value !== undefined && typeof kept.value !== 'string') {
     const { value: _left, ...rest } = kept
+
+    kept = rest
+  }
+
+  if (kept.memory !== undefined && !isMemory(kept.memory)) {
+    const { memory: _left, ...rest } = kept
 
     kept = rest
   }
@@ -375,6 +410,20 @@ const verdict = (answer: unknown) =>
 // Asks the router to keep the plan's monthly fee, as the person typed it.
 export async function askPlan($: EngineInterface, fee: string) {
   return verdict(parse(await run($, ['plan', fee, '--json'])))
+}
+
+// Asks the router to turn memory on or off in this folder (`memory on`, `memory off`, for this person alone). Gives back
+// what it said, in its own words, and why it could not.
+export async function askMemory($: EngineInterface, to: 'on' | 'off') {
+  const answer = parse(await run($, ['memory', to, '--json']))
+
+  if (isRecord(answer) && typeof answer.ok === 'boolean' && Array.isArray(answer.lines)) {
+    const said = answer.lines.filter((one: unknown) => typeof one === 'string').join(' ')
+
+    return { ok: answer.ok, said: answer.ok ? said : '', problem: answer.ok ? '' : said }
+  }
+
+  return { ok: false, said: '', problem: NO_PYTHON }
 }
 
 // The plan's own usage windows as the engine has them, as arguments for the router: the percentages are the

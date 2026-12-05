@@ -1429,13 +1429,13 @@ def main() -> int:
     check("link" not in shipped_cmds and "link_" not in (ROOT / "scripts" / "route_agent.py").read_text(encoding="utf-8"),
           "the plugin's hooks and the hook script never call link")
 
-    # 18. the plugin's hooks.json is byte for byte what hook_commands() builds, with the band's module named first
+    # 18. the plugin's hooks.json is byte for byte what plugin_hooks() builds from hook_commands(), with the band's
+    #     module named first and Lymbix memory's hook on its own events
     hc = router.hook_commands("${CLAUDE_PLUGIN_ROOT}/scripts/route_agent.py")
-    built = {"description": "Route each subagent to a Claude model and effort chosen from its task (Lymbix).",
-             "modules": ["./band.tsx"],
-             "hooks": {"PreToolUse": [{"matcher": "Agent", "hooks": [{"type": "command", "command": hc["route"], "timeout": 15}]}],
-                       "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": hc["check"], "timeout": 10}]}]}}
-    check((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8") == json.dumps(built, indent=2) + "\n",
+    built = router.plugin_hooks()
+    check((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8") == json.dumps(built, indent=2) + "\n"
+          and built["modules"] == ["./band.tsx"] and built["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == hc["route"]
+          and built["hooks"]["SessionStart"][0] == {"matcher": "startup", "hooks": [{"type": "command", "command": hc["check"], "timeout": 10}]},
           "hooks/hooks.json is still byte for byte what hook_commands() builds")
 
     # 19. a home folder with a space: every hook command works
@@ -1655,14 +1655,15 @@ def main() -> int:
                   for name, text in no_keys.items()}
     words_banned = {name: [w for w in ("sonnet", "opus", "haiku", "fable") if w in text.lower()]
                     + [w for w in ("_usd", "toFixed") if w in text] for name, text in band_files.items()}
-    check(hj.get("modules") == ["./band.tsx"] and set(hj["hooks"]) == {"PreToolUse", "SessionStart"} and "band.tsx" in band_files
+    check(hj.get("modules") == ["./band.tsx"] and set(hj["hooks"]) == {"PreToolUse", "SessionStart"} | {e for e, _ in router.MEMORY_HOOKS}
+          and "band.tsx" in band_files
           and {"routing", "live", "status", "report", "link"} <= cmd_names
-          and set().union(*cmds_named.values()) <= {"routing", "live", "currency", "plan", "value"} and any("routing" in v for v in cmds_named.values())
+          and set().union(*cmds_named.values()) <= {"routing", "live", "currency", "plan", "value", "memory"} and any("routing" in v for v in cmds_named.values())
           and any("scripts/router.py" in text for text in band_files.values())
           and not any("route_agent" in text for text in band_files.values())
           and not any(words_banned.values()) and CFG["band"]["show"] == "row",
-          "hooks.json names the band module beside the two command hooks; the module's files ask only `routing` and "
-          "`live`, and hold no model name, no dollar field and no number formatting",
+          "hooks.json names the band module beside the two command hooks; the module's files ask only `routing`, `live` and the memory switch, and "
+          "hold no model name, no dollar field and no number formatting",
           ({k: sorted(v) for k, v in cmds_named.items()}, {k: v for k, v in words_banned.items() if v}))
 
     # 8. the row's words: `routing --json` carries everything the row shows, built from the name in the rules
@@ -1692,8 +1693,8 @@ def main() -> int:
           and j_on["explain"] == ["What you get. Side tasks (agents) each get a model that fits: lighter for routine work, the stronger one for harder work. It costs less.",
                                   "Safe. Your main chat is never changed. Switch Lymbix-AI off at any time.",
                                   "Tested. SWE-bench Verified pilot (Princeton, OpenAI): the same 20 of 21 bug fixes solved for 13% less.",
-                                  "Private. No tracking. Lymbix-AI sends nothing anywhere on its own.",
-                                  "Estimates at list prices in your currency, not your bill."]
+                                  "Private. No tracking. Lymbix-AI sends nothing anywhere on its own. Its memory stays on this machine.",
+                                  "Estimates at list prices in your currency, not your bill. Memory (open it from Live) keeps your old chat on this machine and can bring a few lines back after a compaction or /clear."]
           and j_on["about_note"] == j_on["explain"][4] and len(j_on["about"]) == 4
           and [x["label"] + " " + x["text"] for x in j_on["about"]] == j_on["explain"][:4]
           and [x["icon"] for x in j_on["about"]] == ["spark", "shield", "flask", "lock"]
@@ -2004,7 +2005,7 @@ def main() -> int:
     check(cmd_tr["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and cmd_tr["found"] and cmd_js["session"] == "sess-1"
           and cmd_js["numbers"]["tasks"] == lv_four["numbers"]["tasks"] and code_tx == 0
           and cmd_tx == "\n".join(router.live_lines(cmd_js["board"])) + "\n" and cmd_tx.splitlines()[0].startswith("Live \u00b7 this chat")
-          and len(cmd_tx.splitlines()) == 1 + 3 + 1 + 1 + 1 and "+2 earlier (in the totals)" in cmd_tx,
+          and len(router.live_lines({k: v for k, v in cmd_js["board"].items() if k != "memory"})) == 1 + 3 + 1 + 1 + 1 and "+2 earlier (in the totals)" in cmd_tx,
           "`live --transcript` reads the file it is given; without --session it takes the newest chat in the hook's log; "
           "`live` as text is the board's own lines", cmd_tx)
 
@@ -2744,14 +2745,14 @@ def main() -> int:
     st_on, st_off = {"on": True, "name": "Lymbix-AI"}, {"on": False, "name": "Lymbix-AI"}
     ab_on, ab_off = router.about_items(st_on, CFG), router.about_items(st_off, CFG)
     bad_about = [dict(CFG, band=dict(CFG["band"], about_on=v)) for v in ("text", [], [{"label": "x"}], [{"label": 1, "text": "y"}], None, [["a", "b"]], {"label": "a", "text": "b"})]
-    note_on = "Estimates at list prices in your currency, not your bill."
+    note_on = "Estimates at list prices in your currency, not your bill. Memory (open it from Live) keeps your old chat on this machine and can bring a few lines back after a compaction or /clear."
     acme_cfg = dict(CFG, band=dict(CFG["band"], name="Acme", about_on=[{"label": "", "text": "{name} picks."}]))
     check([x["label"] for x in ab_on] == ["What you get.", "Safe.", "Tested.", "Private."]
           and [x["icon"] for x in ab_on] == ["spark", "shield", "flask", "lock"]
           and ab_on[0]["text"].startswith("Side tasks (agents) each get a model that fits")
           and ab_on[1]["text"] == "Your main chat is never changed. Switch Lymbix-AI off at any time."
           and ab_on[2]["text"] == "SWE-bench Verified pilot (Princeton, OpenAI): the same 20 of 21 bug fixes solved for 13% less."
-          and ab_on[3]["text"] == "No tracking. Lymbix-AI sends nothing anywhere on its own."
+          and ab_on[3]["text"] == "No tracking. Lymbix-AI sends nothing anywhere on its own. Its memory stays on this machine."
           and router.about_note(st_on, CFG) == note_on and router.about_note(st_off, CFG) == ""
           and "{name}" not in json.dumps(ab_on + ab_off) and "{on}" not in json.dumps(ab_on + ab_off)
           and [x["label"] for x in ab_off] == ["Off.", "Safe.", "Turn on."]
@@ -3328,7 +3329,7 @@ def main() -> int:
         check(inr_live["numbers"] == usd_live["numbers"] and "₹" in board and "$" not in board.replace("US$1", "")
               and inr_live["board"]["total"]["saved"] != usd_live["board"]["total"]["saved"] and inr_live["routing"]["currency"]["shown"] == "INR"
               and inr_live["board"]["note"] == "Estimates at list prices. Not your bill." and inr_live["board"]["currency_note"] == "Shown in \u20b9 at US$1 = \u20b992.50 (1 Dec 2026)."
-              and router.live_lines(inr_live["board"])[-1].endswith(" Shown in \u20b9 at US$1 = \u20b992.50 (1 Dec 2026).")
+              and router.live_lines({k: v for k, v in inr_live["board"].items() if k != "memory"})[-1].endswith(" Shown in \u20b9 at US$1 = \u20b992.50 (1 Dec 2026).")
               and usd_live["board"]["note"] == "Estimates at list prices. Not your bill."
               and router.live_answer(rv_proj, ccfg("AED"), session="sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["board"]["currency_note"].endswith("Shown in AED at US$1 = AED 3.6725 (1 Dec 2026).") and (inr_live["ticker"] or {"detail": "₹"})["detail"].count("₹") == 1 and inr_live["ticker"]["detail"].startswith("est. ₹")
               and router.live_lines(usd_live["board"]) == router.live_lines(router.live_answer(rv_proj, ccfg("USD"), session="sess-r", folder=rv_tr, now=T0 + 61, use_cache=False)["board"]),

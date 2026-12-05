@@ -6,7 +6,7 @@ import type { EngineInterface, RenderInput } from 'claude-code'
 import type { Live, Tone } from '../types'
 import { MARK, icon, svgOf, words, wordsWidth } from './art'
 import { askCurrency, askPlan, askRouting } from './ask'
-import { BUBBLE, GOOD, NO_LINE, colorOf, drawBoard, leaveBoard, openBoard, refresh, toggleBoard } from './board'
+import { BUBBLE, GOOD, NO_LINE, colorOf, drawBoard, drawMemory, leaveBoard, openBoard, refresh, toggleBoard } from './board'
 import { closeBand, hide, isOpen, openRow, see, show, shut, toggleChoices } from './state'
 
 type Parts = ReturnType<EngineInterface['ui']['resolve']>
@@ -355,6 +355,7 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen:
   const live = seen.board.isStale ? null : seen.board.answer
   const isHelpOpen = seen.open === PART
   const isLiveOpen = seen.open === 'live'
+  const isMemoryOpen = seen.open === 'memory'
   const wordsOf = now.words
   const mark = Svg === undefined ? null : <Svg source={MARK} alt={now.name} width={20} height={20} />
 
@@ -557,6 +558,12 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen:
         <Box flexDirection="column" rowGap={0.08}>
           {hairline}
           {await drawBoard($, e, seen.board, wordsOf.stale, true, wordsOf.report)}
+        </Box>
+      ) : null}
+      {isMemoryOpen ? (
+        <Box flexDirection="column" rowGap={0.08}>
+          {hairline}
+          {drawMemory($, e, seen.board, seen.board.answer?.board.memory?.back)}
         </Box>
       ) : null}
     </Box>

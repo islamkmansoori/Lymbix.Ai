@@ -113,9 +113,31 @@ def hook_commands(script: str, tool: str = "", mark: bool = False) -> Dict[str, 
     }
 
 
+# Lymbix memory's hook runs on these events, each with its own time limit in seconds (SessionEnd's own default is
+# 1.5 s, too short for rebuilding the index file). They come with the plugin only: `share` and `link` do not write them.
+MEMORY_HOOKS = (("UserPromptSubmit", 10), ("Stop", 10), ("PreCompact", 30), ("PostCompact", 30), ("SessionStart", 10),
+                ("SessionEnd", 10))
+PLUGIN_ROOT = "${CLAUDE_PLUGIN_ROOT}"
+
+
+def plugin_hooks() -> Dict[str, Any]:
+    """hooks/hooks.json as it has to be: the routing hook and the Python check (the commands `share` and `link`
+    write too), the band's module, and Lymbix memory's hook on its events. A test keeps the file byte for byte equal."""
+    hc = hook_commands(f"{PLUGIN_ROOT}/scripts/route_agent.py")
+    mem = hook_commands(f"{PLUGIN_ROOT}/scripts/memory_hook.py")["route"]
+    hooks: Dict[str, List[Dict[str, Any]]] = {
+        "PreToolUse": [{"matcher": "Agent", "hooks": [{"type": "command", "command": hc["route"], "timeout": 15}]}],
+        "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": hc["check"], "timeout": 10}]}]}
+    for event, timeout in MEMORY_HOOKS:
+        hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": mem, "timeout": timeout}]})
+    return {"description": "Route each subagent to a Claude model and effort chosen from its task, and keep a local "
+                           "memory of the conversation that survives compaction (Lymbix).",
+            "modules": ["./band.tsx"], "hooks": hooks}
+
+
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.16.0"
+VERSION = "0.17.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -4211,13 +4233,17 @@ def live_lines(board: Dict[str, Any]) -> List[str]:
             cells.append(text.rjust(int(c["width"])) if c.get("align") == "end" else text.ljust(int(c["width"])))
         return (" ".join(cells) + (" " + r["arrow"] if r.get("arrow") else "")).rstrip()
 
+    mem = board.get("memory")
+    more = ([mem["title"] + f" {DOT} " + mem["status"]] + [f"  {t['label']}: {t['value']} {t['note']}" for t in mem["tiles"]]
+            + [f"  {x}" for x in mem["lines"]] + [f"  {mem['path_text']}", f"  {mem['switch']['label']}: {mem['switch']['command']}"]
+            if isinstance(mem, dict) else [])
     out = [board["head"] + ("   " + board["spark"] if board["spark"] else "")]
     if board["empty"]:
-        return out + [board["empty"]]
+        return out + [board["empty"]] + more
     out += [line(r) for r in board["rows"]]
     if board["more"]:
         out.append(board["more"])
-    return out + [line(board["total"]), (board["note"] + " " + board.get("currency_note", "")).rstrip()]
+    return out + [line(board["total"]), (board["note"] + " " + board.get("currency_note", "")).rstrip()] + more
 
 
 def _est_money(usd: float, cfg: Dict[str, Any], short: bool = False) -> str:
@@ -4601,6 +4627,39 @@ def value_cached(cwd: pathlib.Path, cfg: Dict[str, Any], today: datetime.date, n
     except OSError:
         pass
     return sums
+
+
+def memory_cached(cwd: pathlib.Path, cfg: Dict[str, Any], now: float, use_cache: bool = True) -> Optional[Dict[str, Any]]:
+    """The Memory section of the board (`lymbix_memory.board_block`), kept for `live.memory_seconds` so the board
+    does not count the saved files on each call. It is kept in the project's own folder of the memory store on this
+    machine (`board.json`, never in the project, and only where something was saved), so the project folder is not
+    written. Switching memory on or off changes the key, so it shows at once. `None` where this copy has no memory or
+    anything goes wrong: the board then has no Memory section."""
+    try:
+        sys.modules.setdefault("router", sys.modules[__name__])
+        _own_folder_on_path()
+        import lymbix_memory
+        project = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+        key = [bool(lymbix_memory.enabled(cfg))]
+        path = lymbix_memory.store_of(project) / "board.json"
+        seconds = float(live_rules(cfg)["memory_seconds"])
+        if use_cache:
+            try:
+                kept = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(kept, dict) and kept.get("key") == key and isinstance(kept.get("block"), dict) \
+                        and 0 <= now - float(kept.get("at") or 0) < seconds:
+                    return kept["block"]
+            except (OSError, ValueError, TypeError):
+                pass
+        block = lymbix_memory.board_block(project, cfg)
+        if use_cache and path.parent.is_dir():
+            try:
+                write_atomic(path, json.dumps({"at": now, "key": key, "block": block}, separators=(",", ":")).encode("utf-8"))
+            except OSError:
+                pass
+        return block
+    except Exception:  # noqa: BLE001  the Memory section is an extra: whatever goes wrong, the board goes on without it
+        return None
 
 
 def _usd_of_fee(plan: Dict[str, Any], cfg: Dict[str, Any]) -> float:
@@ -4998,15 +5057,26 @@ def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathli
     refresh = int(lv["reading_ms"]) if not st["complete"] else int(float(lv["tick_seconds"]) * 1000) if busy else 0
     activity = ({"text": _count(working, "agent") + " working", "tone": "good"} if routing["on"] and working > 0
                 else {"text": "Ready" if routing["on"] else "Paused", "tone": "plain"})
+    board = live_board(st, cfg, routing, now)
+    mem = memory_cached(cwd, cfg, time.time() if now is None else now, use_cache)
+    if mem:
+        board["memory"] = mem
     return {"live": LIVE_FORMAT, "version": VERSION, "session": st["session"], "found": st["found"],
             "complete": st["complete"], "routing": routing, "ticker": ticker, "activity": activity,
             "line": status_line(bool(routing["on"]), ticker, n_work), "pulse": pulse,
             "chips": live_chips(bool(routing["on"]), int(st["numbers"]["total"]["routed"]), bool(st["complete"]), working, cfg),
-            "board": live_board(st, cfg, routing, now), "numbers": st["numbers"], "refresh_ms": refresh,
+            "board": board, "numbers": st["numbers"], "refresh_ms": refresh,
             "took_ms": st["took_ms"]}
 
 
 # ---- command line --------------------------------------------------------------------------------------------
+
+def _own_folder_on_path() -> None:
+    """`python3 -I` leaves this script's folder off `sys.path`; the memory module sits beside the router."""
+    here = str(pathlib.Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+
 
 def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(prog="router.py", description="Choose the Claude model and effort for a task.")
@@ -5105,6 +5175,19 @@ def main(argv: List[str]) -> int:
     sv.add_argument("--baseline", help="model to compare with (default: config savings_baseline)")
     sv.add_argument("--exclude", action="append", default=[], help="a session id to leave out (repeatable)")
     sv.add_argument("--json", action="store_true")
+    mm = sub.add_parser("memory", help="Lymbix memory of this project's conversations, kept on this machine: `memory` "
+                                       "(status), `memory search WORDS`, `memory master`, `memory on|off`, `memory import`, "
+                                       "`memory forget`")
+    mm.add_argument("action", nargs="?", default="status",
+                    choices=("status", "search", "master", "on", "off", "import", "forget"))
+    mm.add_argument("query", nargs="*", help="with search: the words to look for")
+    mm.add_argument("-n", type=int, default=5, help="with search: how many results (default 5)")
+    mm.add_argument("--open", action="store_true", help="with master: open the index file")
+    mm.add_argument("--transcript", type=pathlib.Path, help="a Claude Code record file (with status or import)")
+    mm.add_argument("--session", default="", help="with import: the session whose record file to read")
+    mm.add_argument("--yes", action="store_true", help="with forget: really delete")
+    mm.add_argument("--all", action="store_true", help="with forget: every project's memory on this machine")
+    mm.add_argument("--json", action="store_true")
     rp = sub.add_parser("report", help="a short anonymous summary of what was saved here, to share if you choose: "
                                        "it prints a post and a link, and sends nothing")
     rp.add_argument("--projects-dir", type=pathlib.Path, action="append", default=[],
@@ -5231,6 +5314,24 @@ def main(argv: List[str]) -> int:
                 out["lines"].append(problem)
         if a.json:
             print(json.dumps(out, indent=1, ensure_ascii=False))
+        else:
+            say("\n".join(out["lines"]))
+        return 0 if out["ok"] else 1
+    if a.cmd == "memory":
+        sys.modules.setdefault("router", sys.modules[__name__])   # lymbix_memory uses this module, not a second copy
+        try:
+            _own_folder_on_path()
+            import lymbix_memory
+        except ImportError:     # a project's or the machine's copy carries only the router and the routing hook
+            print(json.dumps({"ok": False, "lines": ["Memory comes with the Lymbix-AI plugin; this copy of the router "
+                                                     "does not have it."]}) if a.json else
+                  "Memory comes with the Lymbix-AI plugin; this copy of the router does not have it.")
+            return 2
+        here = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or pathlib.Path.cwd())
+        out = lymbix_memory.command(a.action, here, cfg, " ".join(a.query), a.n, a.open, a.transcript, a.session,
+                                    a.yes, a.all)
+        if a.json:
+            print(json.dumps(out, indent=1))      # plain ASCII: any console can print it
         else:
             say("\n".join(out["lines"]))
         return 0 if out["ok"] else 1

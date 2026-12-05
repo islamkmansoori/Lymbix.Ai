@@ -94,7 +94,7 @@ footer{margin-top:40px;color:var(--mute);font-size:13px}
 
 <p style="margin:0 0 8px"><a href="./">Lymbix</a> · <a href="https://github.com/islamkmansoori/Lymbix.Ai">GitHub</a></p>
 <h1>Lymbix: what you get, in numbers</h1>
-<p class="sub">KPIs and key metrics, first in plain words for anyone, then the full definition of each for an engineer. Version 0.16.0 · 2 Dec 2026.</p>
+<p class="sub">KPIs and key metrics, first in plain words for anyone, then the full definition of each for an engineer. Version 0.17.0 · 5 Dec 2026.</p>
 
 <p class="legend">
 <span><span class="tag t-measured">Measured</span>counted from your own Claude Code records</span>
@@ -227,6 +227,46 @@ footer{margin-top:40px;color:var(--mute);font-size:13px}
 <li><b>The plan's windows</b> come from Claude Code's own measure of the session and are printed as given.</li>
 <li><b>Limits:</b> estimates at list prices, not a bill, not for accounting; one computer (not your other computers, not chats on claude.ai); counting starts the day version 0.16.0 first sees a chat, and the report says "since" that day.</li>
 </ul></details>
+
+<!-- ============ MEMORY ============ -->
+<h2 id="memory">Memory: what it keeps and what it puts back</h2>
+<p class="mute">From version 0.17.0. Lymbix-AI keeps your project's conversation on your own computer. In the Live drawer, the <b>Memory</b> button shows what it kept and what it put back, as counts and sizes. The figures below are an <b>example</b>, not data from any real user.</p>
+<div class="card" style="max-width:640px">
+  <p class="lbl">Example numbers (not real user data)</p>
+  <div class="tiles">
+    <div class="tile"><b>51</b>Saved<br><span class="mute">exchanges in 6 topics</span></div>
+    <div class="tile"><b>2</b>Kept<br><span class="mute">compactions</span></div>
+    <div class="tile"><b>4</b>Put back<br><span class="mute">about 250 tokens each time</span></div>
+  </div>
+  <svg viewBox="0 0 600 78" width="100%" role="img" aria-label="Example: the whole saved conversation is about 3,200 tokens; the piece put back each time is about 250 tokens, on the same scale. Sizes only, an estimate." style="max-width:600px;display:block;margin-top:8px">
+    <text x="0" y="14" style="fill:var(--mute);font:12px -apple-system,BlinkMacSystemFont,sans-serif">Whole saved conversation: about 3,200 tokens (an estimate)</text>
+    <rect x="0" y="20" width="600" height="12" rx="6" style="fill:var(--mute)"/>
+    <text x="0" y="56" style="fill:var(--mute);font:12px -apple-system,BlinkMacSystemFont,sans-serif">Piece put back, on average: about 250 tokens (an estimate)</text>
+    <rect x="0" y="62" width="600" height="12" rx="6" style="fill:var(--chip)"/>
+    <rect x="0" y="62" width="47" height="12" rx="6" style="fill:var(--good)"/>
+  </svg>
+  <p class="mute" style="font-size:13px">Two sizes on one scale (characters divided by 4, an estimate). It compares sizes. It is not a saving: the piece put back is counted in the conversation too.</p>
+</div>
+
+<h3 style="margin-top:20px">What each figure is</h3>
+<div class="card scroll"><table>
+<tr><th>Figure</th><th>What it means</th><th>How it is measured</th><th>What it is not</th></tr>
+<tr><td><b>Saved</b></td><td>How many of your exchanges (a prompt and its answer) are kept for this project, and in how many topics the index file groups them.</td><td><span class="tag t-measured">Measured</span> Counted from the saved files on your computer.</td><td>Not a count of tokens saved. It is only what is stored. A topic name is a rough label made from shared words.</td></tr>
+<tr><td><b>Kept</b></td><td>How many compaction summaries (the short text Claude writes when it compacts a long chat) are kept.</td><td><span class="tag t-measured">Measured</span> Counted from the saved summaries.</td><td>Not a promise that nothing is lost: a summary is Claude's own and may leave things out.</td></tr>
+<tr><td><b>Put back</b></td><td>How many times Lymbix-AI added saved lines to a prompt, and the average size of one addition.</td><td><span class="tag t-measured">Measured</span> times, counted from a log of numbers and ids only (never text). <span class="tag t-estimate">Estimate</span> size: characters added, divided by 4.</td><td>Not a saving. Those lines are counted in the conversation too and cost tokens themselves.</td></tr>
+<tr><td><b>Whole saved conversation / piece put back</b> (the two bars)</td><td>The size of everything saved, next to the size of one addition, on one scale.</td><td><span class="tag t-estimate">Estimate</span> Both sizes are characters divided by 4.</td><td>Not tokens saved and not money. No money figure is shown anywhere in this feature.</td></tr>
+</table></div>
+
+<div class="note"><b>When it helps, and when it stays quiet.</b>
+<ul>
+<li><b>It helps</b> after a compaction, a <code>/clear</code> or a new chat. The old conversation is no longer in Claude's view, and a few saved lines can come back.</li>
+<li><b>It stays quiet</b> in a resumed or forked chat. Claude Code loads the whole conversation again there, so adding lines would only cost more.</li>
+<li><b>It stays quiet</b> while the whole chat is still in Claude's view. The chat already holds everything, so it adds nothing.</li>
+<li><b>When it adds lines</b>, that was about 2,300 characters each time on average on a real project's saved chats (from 1,100 to 2,960), and never more than 3,000.</li>
+<li><b>It costs no model call.</b> It is plain Python on your computer. Nothing is sent anywhere.</li>
+<li><b>Tried on long real chats of one machine</b> (822 exchanges of one project): a query of an exchange's own words found it in the first 3 results 94% of the time; 30 prompts about other subjects got nothing added. Secret removal catches the common forms only, and topic grouping is simple.</li>
+</ul></div>
+<p class="mute" style="font-size:13px">Where to look: the Live drawer, button <b>Memory</b>; <code>router.py memory --json</code> (the <code>metrics</code> block); <code>router.py live</code>. Full description: the section "Memory that survives compaction" in the <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/README.md#memory-that-survives-compaction">README</a>.</p>
 
 <!-- ============ THE THREE SCREENS FOR MOST USERS ============ -->
 <h2 id="screens">What most users want to see on the three screens</h2>

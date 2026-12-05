@@ -4,12 +4,13 @@
 // the board is open, at the interval the router names.
 import type { EngineInterface, RenderInput, Timer } from 'claude-code'
 
-import type { Bar, BoardState, Column, Line, Tile, Tone } from '../types'
-import { askLive, askValue } from './ask'
+import type { Bar, BoardState, Column, Line, Memory, Tile, Tone } from '../types'
+import { askLive, askMemory, askValue } from './ask'
 import { bar as barSvg, headline, headlineWidth, icon, svgOf } from './art'
 import { hide, isHidden, isOpen, isConfirming, show, startDelay } from './state'
 
 const PART = 'live'
+const MEMORY_PART = 'memory'
 
 // ---- Presentation only: colours and sizes. The router decides what a shade, a tone or a cell means; this block
 // ---- only says what it looks like. Hex is always six digits (the terminal surface takes no alpha).
@@ -148,6 +149,133 @@ export async function toggleBoard($: EngineInterface) {
   }
 }
 
+// The Memory drawer: it takes the Live drawer's place (the row never holds both), so the board's asking stops; the
+// figures are the ones of the last answer, and one more asking follows so that they are fresh.
+export async function openMemory($: EngineInterface) {
+  leaveBoard()
+  await show($, MEMORY_PART)
+  await refresh($)
+}
+
+// The memory switch was pressed: the router turns memory on or off for this folder, says what it did, and the
+// section is drawn again from a new answer.
+async function pressMemory($: EngineInterface, to: 'on' | 'off') {
+  const asked = await askMemory($, to)
+  const text = asked.problem || asked.said
+
+  if (text) {
+    $.ui.toast(text)
+  }
+
+  await refresh($)
+}
+
+// Draws the Memory section from the router's last answer (`board.memory`): its name and state, the switch, three
+// tiles, the two bars that set the whole saved conversation beside the piece put back (on one scale, with their
+// sizes in words), and the router's sentences. `null` where the router sent none. Every word and figure is the
+// router's; the bars' cells are its too.
+export function drawMemory($: EngineInterface, e: RenderInput<'AbovePrompt'>, now: BoardState, backLabel?: string) {
+  const table = $.ui.resolve(e)
+  const { Box, Button, Text } = table
+  const Svg = svgOf(table, e.surface)
+  const memory: Memory | undefined = now.answer?.board.memory
+  const isGrey = now.isStale
+
+  if (memory === undefined) {
+    return null
+  }
+
+  const barWidth = 160
+  const barHeight = 8
+  // The terminal draws the same two bars in few cells: the router's cells, scaled down to this many.
+  const termCells = 24
+  // Shade 0 and 1 as the board numbers them; 7 is the empty rest of a bar: the panel's own faint grey.
+  const colorOfPiece = (shade: number) => (shade === 7 ? BUBBLE : shadeColor(isGrey ? 0 : shade))
+  const picture = (bar: Memory['bars'][number]) => (Svg === undefined ? '' : barSvg(bar.pieces, colorOfPiece, barWidth, barHeight))
+  const cellsOf = (cells: number) => (cells > 0 ? Math.max(1, Math.round((cells * termCells) / 100)) : 0)
+  // A bar: its name and size in words on a line of their own (they wrap, never cut), the bar under it, so that the
+  // pair keeps to the room of a narrow panel (360 px and up).
+  const row = (bar: Memory['bars'][number]) => (
+    <Box flexDirection="column" rowGap={0.1}>
+      <Box columnGap={1} flexWrap="wrap">
+        <Text dimColor>{bar.label}</Text>
+        <Text dimColor>{bar.text}</Text>
+      </Box>
+      {Svg !== undefined && picture(bar) !== '' ? (
+        <Svg source={picture(bar)} alt={`${bar.label}: ${bar.text}`} width={barWidth} height={barHeight} />
+      ) : (
+        <Box>
+          {bar.pieces.map(piece =>
+            piece.shade === 7 ? (
+              <Text dimColor>{'·'.repeat(cellsOf(piece.cells))}</Text>
+            ) : (
+              <Text backgroundColor={shadeColor(isGrey ? 0 : piece.shade)}>{' '.repeat(cellsOf(piece.cells))}</Text>
+            ),
+          )}
+        </Box>
+      )}
+    </Box>
+  )
+  // A tile: the figure and what it counts on one line, and the router's note under them (the note wraps onto more
+  // lines where the room is short; it is never cut).
+  const tile = (one: Memory['tiles'][number]) => (
+    <Box
+      key={one.key}
+      flexDirection="column"
+      flexGrow={1}
+      width={12}
+      minWidth={10}
+      paddingTop={0.1}
+      paddingBottom={0.1}
+      paddingLeft={1}
+      paddingRight={1}
+      borderStyle="round"
+      borderColor="#80808040"
+      backgroundColor="background"
+    >
+      <Box columnGap={1} alignItems="center" flexWrap="nowrap">
+        {Svg !== undefined && e.surface === 'vscode' ? (
+          <Svg source={headline(one.value, 'plain', 15, 20)} alt={one.value} width={headlineWidth(one.value, 15)} height={20} />
+        ) : (
+          <Text bold dimColor={isGrey}>
+            {one.value}
+          </Text>
+        )}
+        <Text dimColor>{one.label}</Text>
+      </Box>
+      <Text dimColor>{one.note}</Text>
+    </Box>
+  )
+
+  return (
+    <Box flexDirection="column">
+      <Box justifyContent="space-between" alignItems="center" flexWrap="wrap" columnGap={1}>
+        <Box columnGap={1} alignItems="center">
+          <Text bold>{memory.title}</Text>
+          <Text dimColor>{'·'}</Text>
+          <Text dimColor>{memory.status}</Text>
+        </Box>
+        <Box columnGap={1} alignItems="center">
+          <Button key="memory-switch" plain dimColor onPress={() => pressMemory($, memory.switch.to)}>
+            {memory.switch.label}
+          </Button>
+          {backLabel === undefined || backLabel === '' ? null : (
+            <Button key="memory-back" plain dimColor onPress={() => openBoard($)}>
+              {backLabel}
+            </Button>
+          )}
+        </Box>
+      </Box>
+      <Box columnGap={1} flexWrap="nowrap">
+        {memory.tiles.map(tile)}
+      </Box>
+      {memory.bars.map(row)}
+      {memory.lines.length === 0 ? null : <Text dimColor>{memory.lines.join(' ')}</Text>}
+      {memory.path_text === '' ? null : <Text dimColor>{memory.path_text}</Text>}
+    </Box>
+  )
+}
+
 // Draws the board from the router's last answer: grey, with the router's sentence under it, when the call
 // after that answer failed.
 export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'>, now: BoardState, stale: string, isRowForm = false, reportLabel?: string) {
@@ -232,6 +360,10 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
   const hasTotals = typeof board.totals === 'string' && board.totals !== ''
   const value = typeof board.value === 'string' && board.value !== '' ? board.value : ''
   const hasReport = typeof reportLabel === 'string' && reportLabel !== ''
+  // The button to the Memory drawer, on the head line (where it is seen without scrolling), where the router sent a Memory
+  // section (the row form only).
+  const memoryButton = isRowForm ? board.memory?.button : undefined
+  const hasMemory = typeof memoryButton === 'string' && memoryButton !== ''
   // A tile: a filled rounded block, the figure (with its arrow) over what it is.
   const tile = (one: Tile) =>
     isRowForm ? rowTile(one) : (
@@ -372,10 +504,19 @@ export async function drawBoard($: EngineInterface, e: RenderInput<'AbovePrompt'
     <Box flexDirection="column">
       {isRowForm ? (
         // the head line: the head at the left and the note at the right, where the small chart used to be
-        board.head || board.note ? (
-          <Box justifyContent="space-between" flexWrap="wrap" columnGap={3}>
+        board.head || board.note || hasMemory ? (
+          <Box justifyContent="space-between" flexWrap="wrap" columnGap={3} alignItems="center">
             {board.head ? <Text dimColor>{board.head}</Text> : null}
-            {board.note ? <Text dimColor>{board.note}</Text> : null}
+            {board.note || hasMemory ? (
+              <Box columnGap={2} alignItems="center">
+                {board.note ? <Text dimColor>{board.note}</Text> : null}
+                {hasMemory ? (
+                  <Button key="memory" dimColor onPress={() => openMemory($)}>
+                    {memoryButton}
+                  </Button>
+                ) : null}
+              </Box>
+            ) : null}
           </Box>
         ) : null
       ) : board.head || board.spark ? (

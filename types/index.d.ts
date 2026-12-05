@@ -169,6 +169,34 @@ export type Tile = { value: string; label: string; tone: Tone; arrow?: string; a
 // null until some agent has one) and one line saying what is left out of the figures (`gap`, empty when nothing is).
 export type Dash = { tiles: Tile[]; cost: Bar | null; mix: Bar | null; gap: string }
 
+// One tile of the Memory section: its figure, what it counts and a short note (`12`, `Saved`, `exchanges in 4 topics`).
+export type MemoryTile = { key: string; label: string; value: string; note: string }
+
+// One of the two bars of the Memory section: its words, the size in words, and its pieces on one scale of cells (the
+// cells of the pieces of a bar add up to the same number in both). Shade 0 is the whole saved conversation, 1 the
+// piece put back, 7 the empty rest of the bar. The two bars compare sizes only (characters / 4, an estimate).
+export type MemoryBar = { key: string; label: string; text: string; pieces: Piece[] }
+
+// The Memory section of the board (Lymbix memory), every word and figure the router's. `bars` is empty until something
+// was saved and something was put back. `switch` is the button that turns memory on or off for this folder (`to` is
+// the word `memory` is then run with, `command` how the command line says it). `path` is the index file ("" until it
+// is built). An older copy of the router sends none.
+export type Memory = {
+  state: 'on' | 'off'
+  title: string
+  status: string
+  switch: { to: 'on' | 'off'; label: string; command: string }
+  command: { on: string; off: string }
+  button: string
+  back: string
+  tiles: MemoryTile[]
+  whole_vs_piece: { whole: { label: string; tokens_est: number; text: string }; piece: { label: string; tokens_est: number; text: string }; method: string; note: string }
+  bars: MemoryBar[]
+  lines: string[]
+  path: string
+  path_text: string
+}
+
 export type Board = {
   head: string
   spark: string
@@ -185,6 +213,8 @@ export type Board = {
   // Where the router sends it, the board is drawn as this summary and the few agents in `rows`; a board without it
   // (an older copy of the router) is drawn as before: all `rows` and the `total`.
   dash?: Dash
+  // The Memory section (its own drawer, opened by the `memory` button of the footer); missing where the router has none.
+  memory?: Memory
 }
 
 // The part of `live --json` that is drawn. Its `numbers` block is never read here and is not kept.
@@ -233,7 +263,7 @@ declare module 'claude-code' {
     'lymbix-ai': {
       row: Shaped<RowState>
       board: Shaped<BoardState>
-      // What is open: `help` or `live` under the row, `row` for the row alone, or nothing (an empty string).
+      // What is open: `help`, `live` or `memory` under the row, `row` for the row alone, or nothing (an empty string).
       // Where the rules make the row one status line (`band` is `line`), nothing open means no row is drawn.
       // Where they make it small (`band` is `compact`), nothing open means the two buttons are drawn.
       open: string

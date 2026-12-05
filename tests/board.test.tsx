@@ -208,6 +208,7 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     feeAnswer: { ok: true, said: 'Plan fee kept.', problem: '' } as Record<string, unknown>, // what `plan` answers
     valueAnswer: { ok: true, said: 'Your report is open.', problem: '' } as Record<string, unknown>, // what `value` answers
     valueMs: 0, // how long `value` takes
+    memoryAnswer: { ok: true, on: false, lines: ['Memory is now OFF in this folder, for you alone.'] } as Record<string, unknown>, // what `memory on|off` answers
     pulse: null as { lines: string[]; ms: number; for_ms: number } | null,
     rowChips: null as unknown, // the same, as the row's own answer sends them
     chips: null as unknown, // the small row's buttons and marks, as the board sends them (none: left out)
@@ -342,6 +343,10 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
 
     if (args[0] === 'plan') {
       return { value: ran(world.feeAnswer.ok === false ? 1 : 0, JSON.stringify(world.feeAnswer)) }
+    }
+
+    if (args[0] === 'memory') {
+      return { value: ran(world.memoryAnswer.ok === false ? 1 : 0, JSON.stringify(world.memoryAnswer)) }
     }
 
     if (args[0] === 'value') {
@@ -2430,4 +2435,215 @@ test('malformed plan, value and report are dropped one by one', async ($, on) =>
   expect(await ui.find({ type: 'Text', text: TOTALS })).toBeDefined() // `value` dropped: the totals stand
   expect(await ui.find({ type: 'Text', text: /^7$/ })).toBeUndefined()
   await ui.unmount()
+})
+
+// ---- the Memory section: a drawer of its own, opened from the footer of the Live drawer ----
+
+const MEMORY = {
+  state: 'on',
+  title: 'Memory',
+  status: 'On',
+  switch: { to: 'off', label: 'Turn off', command: 'memory off' },
+  command: { on: 'memory on', off: 'memory off' },
+  button: 'Memory',
+  back: 'Back to Live',
+  tiles: [
+    { key: 'saved', label: 'Saved', value: '48', note: 'exchanges in 6 topics' },
+    { key: 'kept', label: 'Kept', value: '2', note: 'compactions' },
+    { key: 'put_back', label: 'Put back', value: '3', note: 'about 700 tokens' },
+  ],
+  whole_vs_piece: {
+    whole: { label: 'Whole saved conversation', tokens_est: 31000, text: 'about 31,000 tokens (an estimate)' },
+    piece: { label: 'Piece put back, on average', tokens_est: 700, text: 'about 700 tokens (an estimate)' },
+    method: 'characters / 4, an estimate',
+    note: 'Two sizes on one scale.',
+  },
+  bars: [
+    { key: 'whole', label: 'Whole saved conversation', text: 'about 31,000 tokens (an estimate)', pieces: [{ cells: 100, shade: 0 }] },
+    {
+      key: 'piece',
+      label: 'Piece put back, on average',
+      text: 'about 700 tokens (an estimate)',
+      pieces: [
+        { cells: 2, shade: 1 },
+        { cells: 98, shade: 7 },
+      ],
+    },
+  ],
+  lines: ['Saved on this computer: 48 exchanges in 6 topics (about 31,000 tokens of conversation).', 'Nothing is sent anywhere.'],
+  path: '/m/master.md',
+  path_text: 'Index file: /m/master.md',
+}
+const MEMORY_ZERO = {
+  ...MEMORY,
+  tiles: [
+    { key: 'saved', label: 'Saved', value: '0', note: 'exchanges in 0 topics' },
+    { key: 'kept', label: 'Kept', value: '0', note: 'compactions' },
+    { key: 'put_back', label: 'Put back', value: '0', note: 'not used yet' },
+  ],
+  bars: [],
+  lines: ['Not used yet: it only steps in after a compaction, a /clear or a new session.', 'Nothing is sent anywhere.'],
+  path: '',
+  path_text: 'Index file: not built yet.',
+}
+const withMemory = (memory: unknown) => (board: Record<string, unknown>) => ({ ...withDash(DASH)(board), memory })
+
+test('memory: the footer of the Live drawer has a Memory button only where the router sent the section', async ($, on) => {
+  const { world } = rowEngine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    world.tweak = withMemory(MEMORY)
+
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+    expect((await ui.find({ type: 'Button', key: 'memory' }))?.text, surface).toBe('Memory')
+    expect(await ui.find({ type: 'Button', key: 'report' }), surface).toBeDefined()
+    await ui.press({ key: 'close' })
+    await ui.unmount()
+  }
+
+  world.tweak = withDash(DASH)
+
+  const old = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await old.press({ key: 'live' })
+  expect(await old.find({ type: 'Button', key: 'memory' })).toBeUndefined()
+  await old.unmount()
+})
+
+test('memory: the drawer shows the name, the switch, three tiles, two bars on one scale and the lines; no money, no saved-tokens words', async ($, on) => {
+  const { world, clock } = rowEngine(on, 'three')
+
+  world.tweak = withMemory(MEMORY)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'live' })
+    await ui.press({ key: 'memory' })
+    await clock.settle()
+
+    const list = await walk(ui)
+    const texts = list.filter(one => one.startsWith('text:')).map(one => one.slice(5))
+
+    expect(texts, surface).toEqual(expect.arrayContaining(['Memory', 'On', 'Saved', 'Kept', 'Put back', 'exchanges in 6 topics', 'compactions', 'about 700 tokens']))
+    expect(texts, surface).toContain('about 31,000 tokens (an estimate)')
+    expect(texts, surface).toContain('about 700 tokens (an estimate)')
+    expect(texts, surface).toContain('Index file: /m/master.md')
+    // the row's own figure (`est. +$0.31`) is the router's estimate of the agents, not part of this section
+    expect(texts.filter(one => !one.startsWith('est.') && /\$|USD|tokens saved|saved tokens/i.test(one)), surface).toEqual([])
+    expect(await ui.find({ type: 'Button', key: 'memory-switch' }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Button', key: 'memory-back' }), surface).toBeDefined()
+    // the Live drawer is not drawn under it: the row never holds both
+    expect(await ui.find({ type: 'Button', key: 'report' }), surface).toBeUndefined()
+
+    if (surface === 'terminal') {
+      expect(list.filter(one => one.startsWith('svg:')).some(one => one.includes('Whole saved')), surface).toBe(false)
+    } else {
+      const pictures = (await ui.findAll({ type: 'Svg' })).map(one => String(one.props.alt))
+
+      expect(pictures, surface).toContain('Whole saved conversation: about 31,000 tokens (an estimate)')
+      expect(pictures, surface).toContain('Piece put back, on average: about 700 tokens (an estimate)')
+
+      const bars = (await ui.findAll({ type: 'Svg' })).filter(one => String(one.props.alt).includes('(an estimate)'))
+
+      for (const one of bars) {
+        expect(one.props.width, surface).toBe(160)
+        expect(String(one.props.source), surface).not.toMatch(/<script|<style|href=|<text/)
+      }
+
+      // the short bar is drawn on the same scale as the long one: its piece is 2% of the width, the rest the faint fill
+      const short = String(bars[1]?.props.source)
+
+      expect(short, surface).toBe(barSvg(MEMORY.bars[1]!.pieces, shade => (shade === 7 ? BUBBLE : SHADE_HEX[shade]!), 160, 8))
+      expect(short, surface).toContain('width="3.2"')
+    }
+
+    await ui.press({ key: 'close' })
+    await ui.unmount()
+  }
+})
+
+test('memory: the switch runs `memory off`, toasts the router\'s words and asks again; Back to Live opens the Live drawer', async ($, on) => {
+  const { world, calls, toasts, clock } = rowEngine(on, 'three')
+
+  world.tweak = withMemory(MEMORY)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'live' })
+  await ui.press({ key: 'memory' })
+  await clock.settle()
+  await ui.press({ key: 'memory-switch' })
+  await clock.settle()
+  expect(calls.filter(c => c[0] === 'memory')).toEqual([['memory', 'off', '--json']])
+  expect(toasts.pop()).toBe('Memory is now OFF in this folder, for you alone.')
+
+  world.memoryAnswer = { ok: false, lines: ['It was switched, but another rules file still decides here.'] }
+  await ui.press({ key: 'memory-switch' })
+  await clock.settle()
+  expect(toasts.pop()).toBe('It was switched, but another rules file still decides here.')
+
+  await ui.press({ key: 'memory-back' })
+  await clock.settle()
+  expect(await ui.find({ type: 'Button', key: 'report' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'memory-switch' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('memory: nothing saved yet reads plainly and draws no bar; a switched-off section offers `memory on`', async ($, on) => {
+  const { world, clock } = rowEngine(on, 'three')
+
+  world.tweak = withMemory(MEMORY_ZERO)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'live' })
+  await ui.press({ key: 'memory' })
+  await clock.settle()
+
+  const texts = (await walk(ui)).filter(one => one.startsWith('text:')).map(one => one.slice(5))
+
+  expect(texts).toContain('not used yet')
+  expect(texts.some(one => one.includes('Not used yet: it only steps in after a compaction, a /clear or a new session.'))).toBe(true)
+  expect(texts).toContain('Index file: not built yet.')
+  expect((await ui.findAll({ type: 'Svg' })).filter(one => String(one.props.alt).includes('estimate'))).toEqual([])
+  await ui.press({ key: 'close' })
+  await ui.unmount()
+
+  world.tweak = withMemory({ ...MEMORY_ZERO, state: 'off', status: 'Off', switch: { to: 'on', label: 'Turn on', command: 'memory on' } })
+
+  const off = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await off.press({ key: 'live' })
+  await off.press({ key: 'memory' })
+  await clock.settle()
+  expect((await off.find({ type: 'Button', key: 'memory-switch' }))?.text).toBe('Turn on')
+  await off.press({ key: 'memory-switch' })
+  await clock.settle()
+  await off.unmount()
+})
+
+test('memory: a section that is not well formed is left out alone, and the board is drawn as before', async ($, on) => {
+  const { world } = rowEngine(on, 'three')
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const bad of [{ ...MEMORY, tiles: 'x' }, { ...MEMORY, switch: null }, { ...MEMORY, bars: [{ label: 'a', text: 'b', pieces: [{ cells: 999, shade: 0 }] }] }, 5]) {
+    world.tweak = withMemory(bad)
+
+    const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+    await ui.press({ key: 'live' })
+    expect(await ui.find({ type: 'Button', key: 'memory' })).toBeUndefined()
+    expect(await ui.find({ type: 'Button', key: 'report' })).toBeDefined()
+    await ui.press({ key: 'close' })
+    await ui.unmount()
+  }
 })

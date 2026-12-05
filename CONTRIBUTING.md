@@ -11,7 +11,7 @@ Thank you for helping. The most useful contributions, in order:
 - Standard-library Python 3.9+ only; no new dependency.
 - Guesses never raise cost: risk or critical inferred from words or from the assessor is named, not acted on.
 - The hook must never break a session: on any error it prints nothing and exits 0.
-- `python3 -I tests/test_router.py` prints `0 failed`; `claude plugin validate . --strict` passes.
+- `python3 -I tests/test_router.py` and `python3 -I tests/test_memory.py` print `0 failed`; `claude plugin validate . --strict` passes.
 - Bump `version` in `.claude-plugin/plugin.json` and `VERSION` in `scripts/router.py` together, with a `CHANGELOG.md` entry.
 
 More detail for coding agents: [AGENTS.md](AGENTS.md).

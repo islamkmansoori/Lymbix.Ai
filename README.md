@@ -26,6 +26,7 @@ In other words: an explainable **LLM router** (model routing) for Claude Code su
 - **Spend in view.** Optional daily, weekly and monthly budgets that `budget` reports against, an optional throttle that starts ordinary subagents on the cheapest rung once a budget is nearly used, and an audit of what the hook actually chose. Nothing is stopped.
 - **Measured.** An outcome log suggests better rules from your own results; the benchmark publishes every run.
 - **Every project, and your other AI tools.** `link` routes subagents in every project on your machine, and puts guided rules and a skill into Codex and Antigravity. Outside Claude Code it is advice, not automatic.
+- **Memory that survives compaction.** Since 0.17.0 the plugin keeps your project's conversation on your own computer and shows, in the Live drawer, what it kept and what it put back, as plain counts and sizes. It stays quiet while the whole chat is in view. [How it works and what it shows](#memory-that-survives-compaction).
 - **Private.** Nothing about your code or your usage is sent anywhere. `report` prints a short anonymous summary of what was saved, which you may post if you choose.
 - **No dependencies.** Standard-library Python 3.9+, one config file, MIT.
 
@@ -199,8 +200,8 @@ Lymbix-AI: [ On (agents only) ▾ ]   34% saved ▲  est. $185   [ What is this?
   What you get. Side tasks (agents) each get a model that fits: lighter for routine work, the stronger one for harder work. It costs less.
   Safe. Your main chat is never changed. Switch Lymbix-AI off at any time.
   Tested. SWE-bench Verified pilot (Princeton, OpenAI): the same 20 of 21 bug fixes solved for 13% less.
-  Private. No tracking. Lymbix-AI sends nothing anywhere on its own.
-  Estimates at list prices in your currency, not your bill.
+  Private. No tracking. Lymbix-AI sends nothing anywhere on its own. Its memory stays on this machine.
+  Estimates at list prices in your currency, not your bill. Memory (open it from Live) keeps your old chat on this machine and can bring a few lines back after a compaction or /clear.
   ```
 
   The figures in `Tested` are the published benchmark's (see `bench/results/REPORT.md`: 20 of 21 for $4.01 against $4.62). A rules file whose `band.about_on` or `band.about_off` is not a list of label and text, or whose note is not a text, is passed over, and the shipped words stand. The currency's rate and its date are in the currency block of `routing --json` and in the row's currency choice; the board's own note carries no rate.
@@ -285,6 +286,58 @@ The plugin does not switch this on by itself. Claude Code keeps automatic update
 </details>
 
 To route a task by hand, ask Claude to "route this task" or type `/lymbix-ai:route-task <file | owner/repo#123 | "prompt">`.
+
+## Memory that survives compaction
+
+Since 0.17.0 the plugin keeps a memory of each project's conversation on your own computer, so you can stay in one chat and compact or clear it early without losing anything.
+
+**What it does.** After each answer it saves your prompt and Claude's final answer. When Claude compacts a long chat, it keeps the summary Claude writes. From these it builds one index file per project, `master.md`: the topics of the conversation with their dates, the key asks and decisions, and the files named. After a compaction, a `/clear` or in a new chat, it shows Claude that index in a few lines, and for the first few prompts it adds the two or three saved exchanges that match the prompt, if any match well: they must cover at least 65% of what the prompt is about, its rarer words weighing more (at most 3,000 characters). The rest of the time it adds nothing.
+
+**What it does and does not save on tokens.** Text it adds is part of the conversation and is counted too. It saves tokens only when the earlier conversation is no longer in Claude's context: then a few matching lines come back instead of the whole conversation. The real gain is that you can compact or clear early, because nothing is lost. It shows no "tokens saved" figure: `memory status` reports only what it measured (what was saved, how often it put lines back, and how many characters).
+
+**What is saved, and what never is.** Only your prompts and Claude's final answers (each trimmed, by default to 1,500 and 2,500 characters, keeping the start and the end, so a long paste keeps the question you wrote under it and an answer keeps its conclusion), and the compaction summaries. Never tool output, file contents Claude read, thinking, or pictures. Obvious secrets (API keys, tokens, `password=` values, private keys) are replaced with `[secret removed]` before anything is written; that catches the common forms, not every secret. A prompt a machine wrote (a task notification, a slash command's record, an interruption notice) is not kept as yours, and the blocks a machine adds to your prompt (a system reminder, the IDE's note of the file you opened) are taken out; Claude Code's own notices (an API error, a usage limit) are not kept as Claude's answer.
+
+**What it shows you.** Open the row's `Live` drawer and press `Memory` (on the head line); the same figures are printed by `memory --json` (the `metrics` block) and by `live`. Every figure is counted from the files on your machine, or is marked as an estimate (`characters / 4`). There is no money figure and no "tokens saved" figure, because the lines it adds are counted too.
+
+| Figure | What it means | How it is measured | Example sentence |
+|---|---|---|---|
+| **Saved** | How many of your exchanges (a prompt and its answer) are kept for this project, and how many topics the index groups them into. | Counted from the saved files. Topics are the index's own groups. | `Saved on this computer: 51 exchanges in 6 topics (about 3,200 tokens of conversation).` |
+| **Kept** | How many compaction summaries Claude wrote that are kept. | Counted from the saved summaries. | `Kept through 2 compactions.` |
+| **Put back** | How many times it added saved lines to a prompt, and the average size of one addition. | Counted in `events.jsonl` (numbers and ids only, never text). The average is the characters added divided by the times used, divided by 4. | `Put back 4 times, about 250 tokens each time: a small piece of the saved conversation, not all of it.` |
+| **Whole saved conversation / piece put back** (the two bars) | The size of everything saved next to the size of one addition, on one scale. | Both are characters divided by 4, an estimate. It compares two sizes. It is not a saving. | `about 3,200 tokens (an estimate)` and `about 250 tokens (an estimate)` |
+
+Nothing saved yet reads `Nothing saved yet for this project. Saving starts after Claude's next answer.`, the third tile reads `not used yet`, and no bars are drawn. The switch in the drawer runs `memory off` or `memory on` for you alone. The figures are counted again at most once a minute (`live.memory_seconds`) and kept in the memory folder, never in your project.
+
+**When it helps and when it stays quiet.**
+
+- It helps after a compaction, a `/clear` or a new chat: the old conversation is no longer in Claude's view, and a few saved lines can come back.
+- It stays quiet in a resumed or forked chat: Claude Code loads the whole conversation again there, so adding lines would only cost more.
+- It stays quiet while the whole chat is still in Claude's view: it adds nothing, because the chat already holds everything.
+- When it does add lines, that was about 2,300 characters each time on average on a real project's saved chats (14 additions, from 1,100 to 2,960), and never more than 3,000 (`memory.inject_chars`). Those lines are counted in the conversation too.
+- It costs no model call: it is plain Python on your machine, and it runs inside the hooks Claude Code already has.
+
+**Limits.**
+
+- Secret removal catches the common forms (API keys, tokens, `password=` values, private keys), not every secret.
+- Grouping into topics is simple (shared words, no model), so a topic's name is three of its words and can be rough (for example "invoice, footer, export"), and about one exchange in seven lands in "Other".
+- When the latest compaction summary is long (the real ones were 9,000 to 35,000 characters), it takes most of `master.md`'s 40,000 characters: the contents still list every topic, but most topics' detail shrinks to their exchange numbers and latest ask.
+- Tried on long real chats of one machine (December 2026, 85 record files of one project, 822 exchanges and 38 compaction summaries, and 203 files of 66 projects, 1,307 exchanges): an import of the largest file (75 MB) took 0.5 s, and of all 203 files 6.1 s, using under 75 MB of memory. With 1,307 exchanges saved the hook took 0.06 s after an answer, 0.14 s for a prompt (0.39 s the first time, when the search index is built), and 0.34 s at the start after a compaction (the index file rebuilt); with 5,000 it took at most 1.1 s (the limit for a hook is 10 s).
+- How well it finds things, on those chats: a search made of 5 to 8 of an exchange's own words found that exchange in the first 3 results 94% of the time and in the first 5 97% (200 tries). Of 15 questions written later about 15 different things in that project, the right exchange was in the first 3 for 14 and partly right for 1, and 14 of the 15 got lines added (one covered 64% of its words, just under the bar). 20 prompts about subjects that never came up (cooking, football, French grammar) and 10 that share only the project's common words (its city, its industry, its computers) got nothing added. Those 15 questions were written by someone who had read the topic list, so a real later question may match less well; when nothing matches well enough, nothing is added.
+
+**Where it lives.** In this machine's folder, never inside your project, so it never reaches git: `~/.model-effort-router/memory/<project>-<8 letters>/` (`MODEL_EFFORT_ROUTER_HOME` moves it), readable by you only. Nothing is sent anywhere.
+
+**Use it.**
+
+```
+python3 scripts/router.py memory                   # on or off here, what is saved, the index file, what it put back (--json for all figures)
+python3 scripts/router.py memory search "login timeout"   # the best matching saved exchanges, with numbers and dates
+python3 scripts/router.py memory master --open     # the index file, opened in your browser
+python3 scripts/router.py memory import            # add an earlier chat of this folder from Claude Code's own record (safe to run twice)
+python3 scripts/router.py memory off               # stop saving in this folder, for you alone (`memory on` again)
+python3 scripts/router.py memory forget --yes      # delete this project's memory (--all: every project's); without --yes it only says what it would delete
+```
+
+`memory off` writes `memory.enabled` in `.claude/model-router.local.json` and nothing else; what was saved stays until you `forget` it. Every number (how much is kept, when lines are added, the size limits) and every sentence is in the `memory` section of `config/default.json`. The memory comes with the plugin; a project's own copy (`share`) and the machine's copy (`link`) route subagents without it.
 
 ## What you get, in numbers
 
@@ -425,6 +478,7 @@ python3 scripts/router.py summary                              # outcomes, with 
 python3 scripts/router.py savings --since 2026-11-01            # what model choice saved, from Claude Code's usage records
 python3 scripts/router.py report                               # a short anonymous summary to post if you choose; sends nothing
 python3 scripts/router.py init                                 # .claude/model-router.json to edit
+python3 scripts/router.py memory                               # Lymbix memory here: what is saved, the index file; `memory search WORDS`
 ```
 
 On Windows use `python` instead of `python3`.
