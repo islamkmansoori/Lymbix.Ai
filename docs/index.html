@@ -25,7 +25,7 @@
   "programmingLanguage": "Python",
   "runtimePlatform": "Claude Code",
   "license": "https://opensource.org/licenses/MIT",
-  "version": "0.17.1",
+  "version": "0.18.0",
   "author": {"@type": "Person", "name": "Islam Mansoori"},
   "keywords": "Claude Code, plugin, subagents, model selection, reasoning effort, LLM routing, cost, SWE-bench"
 }
@@ -106,6 +106,9 @@ th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; whi
 <h2>Memory that survives compaction</h2>
 <p>Since 0.17.0 the plugin keeps your project's conversation on your own computer (your prompts and Claude's final answers, with obvious secrets removed; never tool output). After a compaction, a <code>/clear</code> or in a new chat, it can bring a few matching saved lines back, so you can compact or clear early without losing the thread. While the whole chat is still in view it stays quiet and adds nothing.</p>
 <p>The Live drawer has a <strong>Memory</strong> button that shows what it kept and what it put back, as counts and sizes: nothing is shown as money or as "tokens saved", because the lines it adds are counted too. It costs no model call and sends nothing anywhere. <a href="kpis.html#memory">Memory: what it keeps and what it puts back</a> explains each figure and when it helps.</p>
+
+<h2>When a chat has gone cold</h2>
+<p>Since 0.18.0, when a big chat has sat idle past the time Claude Code keeps its prompt cache (1 hour or 5 minutes), or you changed the model in it, one line above the prompt box says so before you send: your next message there re-reads up to about so many tokens at full price. Back after more than an hour? Start a new chat for new work. Leaving a big chat you will come back to? Run <code>/compact</code> first. And do not change the model in a big warm chat. The number is an estimate and an upper figure; there is no money figure. <a href="kpis.html#cold">Is its number right?</a></p>
 
 <h2>What people report saving</h2>
 <p>The router sends nothing by itself. <code>router.py report</code> prints a short anonymous summary of what was saved (totals only, with the router's own choices kept apart from all model choice) and a link to post it if you choose. The posted reports are added up into <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/community-data/SAVINGS.md">the running total</a>: each person's own estimate, not verified.</p>

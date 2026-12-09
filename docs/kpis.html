@@ -94,7 +94,7 @@ footer{margin-top:40px;color:var(--mute);font-size:13px}
 
 <p style="margin:0 0 8px"><a href="./">Lymbix</a> · <a href="https://github.com/islamkmansoori/Lymbix.Ai">GitHub</a></p>
 <h1>Lymbix: what you get, in numbers</h1>
-<p class="sub">KPIs and key metrics, first in plain words for anyone, then the full definition of each for an engineer. Version 0.17.1 · 5 Dec 2026.</p>
+<p class="sub">KPIs and key metrics, first in plain words for anyone, then the full definition of each for an engineer. Version 0.18.0 · 9 Dec 2026.</p>
 
 <p class="legend">
 <span><span class="tag t-measured">Measured</span>counted from your own Claude Code records</span>
@@ -268,6 +268,17 @@ footer{margin-top:40px;color:var(--mute);font-size:13px}
 <li><b>What is still unproven:</b> long chats compacted by Claude Code itself, rough topic names, reworded questions and narrow panels. <code>router.py memory check</code> measures what a machine can from the saved files each month and says plainly what only a person can judge; see "Checking that it works, every month" in the <a href="https://github.com/islamkmansoori/Lymbix.Ai#checking-that-it-works-every-month">README</a>.</li>
 </ul></div>
 <p class="mute" style="font-size:13px">Where to look: the Live drawer, button <b>Memory</b>; <code>router.py memory --json</code> (the <code>metrics</code> block); <code>router.py live</code>. Full description: the section "Memory that survives compaction" in the <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/main/README.md#memory-that-survives-compaction">README</a>.</p>
+
+<!-- ============ COLD CHAT ============ -->
+<h2 id="cold">The cold-chat line: is its number right?</h2>
+<p class="mute">From version 0.18.0. When a big chat has sat idle past its cache time, or the model was changed, one line above the prompt box says that the next message re-reads up to about so many tokens at full price. Otherwise it shows nothing.</p>
+<div class="card scroll"><table>
+<tr><th>Figure</th><th>What it means</th><th>How it is measured</th><th>What it is not</th></tr>
+<tr><td><b>Up to about N tokens</b> (in the line)</td><td>The size of the conversation at its last reply: what the next message may have to send again at full price.</td><td><span class="tag t-estimate">Estimate</span> Read from Claude Code's own record of the last reply (input, cache read, cache write and output), rounded to whole thousands.</td><td>Not a money figure, not a saving. An upper figure: the start of the prompt can still be warm from another chat.</td></tr>
+<tr><td><b>Returns recorded</b></td><td>How many times the first reply after a cold chat or a model change was seen on this computer.</td><td><span class="tag t-measured">Measured</span> One record per return in <code>cold/events.jsonl</code> on your computer.</td><td>Not sent anywhere.</td></tr>
+<tr><td><b>Predicted against actual</b></td><td>The number the line would have shown, next to what that first reply really wrote to and read from the cache.</td><td><span class="tag t-measured">Measured</span> Both come from Claude Code's own records; <code>router.py cold</code> prints them.</td><td>Not proof for anyone else's chats: one computer's records.</td></tr>
+</table></div>
+<div class="note"><b>One measured case.</b> The line would have said about 84,000 tokens. The first message after 3 days and 18 hours (it also changed the model) wrote about 82,000 tokens to the cache. That is one case, not a rule. <code>router.py cold</code> shows your own.</div>
 
 <!-- ============ THE THREE SCREENS FOR MOST USERS ============ -->
 <h2 id="screens">What most users want to see on the three screens</h2>

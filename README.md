@@ -27,6 +27,7 @@ In other words: an explainable **LLM router** (model routing) for Claude Code su
 - **Measured.** An outcome log suggests better rules from your own results; the benchmark publishes every run.
 - **Every project, and your other AI tools.** `link` routes subagents in every project on your machine, and puts guided rules and a skill into Codex and Antigravity. Outside Claude Code it is advice, not automatic.
 - **Memory that survives compaction.** Since 0.17.0 the plugin keeps your project's conversation on your own computer and shows, in the Live drawer, what it kept and what it put back, as plain counts and sizes. It stays quiet while the whole chat is in view. [How it works and what it shows](#memory-that-survives-compaction).
+- **Says when a chat has gone cold.** Since 0.18.0 one line above the prompt box warns, before you send, that your next message in a big chat will re-read the whole conversation at full price (the chat sat idle past its cache time, or you changed the model). Otherwise it shows nothing. [When it shows, and its limits](#when-a-chat-has-gone-cold).
 - **Private.** Nothing about your code or your usage is sent anywhere. `report` prints a short anonymous summary of what was saved, which you may post if you choose.
 - **No dependencies.** Standard-library Python 3.9+, one config file, MIT.
 
@@ -384,6 +385,28 @@ What the verdicts mean: `proven` only where a number can prove it, `not yet` whe
 
 On Windows or Linux use your own scheduler (Task Scheduler, cron or a systemd timer) to run the same command.
 
+## When a chat has gone cold
+
+Since 0.18.0 the row above the prompt box can show one line, in the warning colour:
+
+- *This chat has gone cold: your next message here re-reads up to about 84,000 tokens at full price. For new work, start a new chat.* Where memory is on and this project has saved memory, it adds: *Memory brings back what you need.*
+- *You changed the model: your next message re-reads up to about 84,000 tokens at full price. Change back to Opus 5.5 to keep the cheap rate.*
+
+**Why.** Claude Code keeps a cache of your conversation for 1 hour or 5 minutes (each reply's record says which), and every message that uses it starts that time again. While it is alive, a new message re-reads the conversation at a small fraction of the normal price. Once it has run out, the next message sends the whole conversation again and pays the cache-writing price: more than the normal price. A cache belongs to one model, so changing the model in the middle of a chat does the same.
+
+**When it shows.** Only for a conversation of 50,000 tokens or more (`cold.min_tokens`), and only when it is sure: idle longer than the cache time plus 5 minutes (`cold.margin_seconds`), or longer than an hour plus 5 minutes where the record does not say the cache time. It appears with nothing for you to do: the row looks once a minute (it reads the clock and the model your chat is set to, and runs nothing until one of them matters), and it is there at once when you reopen the window or resume the chat. It goes away after the next reply. While a drawer (Live, Memory, What is this?) is open the line gives way to it, because the room above the prompt box is limited.
+
+**When it stays quiet.** In a warm chat, in a small one, right after a compaction (the new size is not known until the next reply), in a chat with no reply yet, while it is not sure, and when the router cannot read the record (any error means nothing is shown). In the `line` form of the row (`band.show`) there is no row to draw it in while the row is closed, and `never` hides it too.
+
+**Three rules of thumb.**
+1. Back after more than an hour? Start a new chat for new work.
+2. Leaving a big chat you will come back to? Run `/compact` before you leave.
+3. Do not change the model in a big warm chat.
+
+**Its limits.** The number is an estimate and an upper figure: it is the size of the conversation at the last reply, and the very start of it (Claude Code's own instructions and tools) can still be warm from another chat. In one measured case the line would have said about 84,000 tokens, and the first message after 3 days and 18 hours wrote about 82,000 tokens to the cache (it also changed the model). There is no money figure and no "you saved" claim for this line. Before release the line was checked on made-up records and in real Claude Code sessions where a test setting shortened the cache time to force the cold state; a real one-hour wait was not part of that check.
+
+**Proof, kept on your machine.** For the first reply after a cold chat or a model change, the router keeps one record in `cold/events.jsonl` in this machine's folder (`~/.model-effort-router`): the predicted size, what that reply really wrote to and read from the cache, how long the chat was idle, the cache time and the model before and after. Numbers and model names only. `router.py cold` prints the state of your newest chat here and those records, predicted against actual. `router.py cold off` switches the line off in this folder, for you alone (`cold on` brings it back); `{"cold": {"enabled": false}}` in a rules file does the same for everyone who uses it.
+
 ## What you get, in numbers
 
 The key metric (cost per solved task on SWE-bench Verified), eight plain numbers a non-technical person can read, and how each one is made: **[KPIs and metrics](https://islamkmansoori.github.io/Lymbix.Ai/kpis.html)**. The page shows money in your own currency.
@@ -524,6 +547,7 @@ python3 scripts/router.py savings --since 2026-11-01            # what model cho
 python3 scripts/router.py report                               # a short anonymous summary to post if you choose; sends nothing
 python3 scripts/router.py init                                 # .claude/model-router.json to edit
 python3 scripts/router.py memory                               # Lymbix memory here: what is saved, the index file; `memory search WORDS`
+python3 scripts/router.py cold                                 # has this chat gone cold; the returns recorded, predicted against actual
 ```
 
 On Windows use `python` instead of `python3`.
