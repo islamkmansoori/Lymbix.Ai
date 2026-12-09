@@ -389,8 +389,8 @@ On Windows or Linux use your own scheduler (Task Scheduler, cron or a systemd ti
 
 Since 0.18.0 the row above the prompt box can show one line, in the warning colour:
 
-- *This chat has gone cold: your next message here re-reads up to about 84,000 tokens at full price. For new work, start a new chat.* Where memory is on and this project has saved memory, it adds: *Memory brings back what you need.*
-- *You changed the model: your next message re-reads up to about 84,000 tokens at full price. Change back to Opus 5.5 to keep the cheap rate.*
+- *This chat has gone cold: your next message here re-reads about 84,000 tokens at full price. For new work, start a new chat.* Where memory is on and this project has saved memory, it adds: *Memory brings back what you need.*
+- *You changed the model: your next message re-reads about 84,000 tokens at full price. Change back to Opus 5.5 to keep the cheap rate.*
 
 **Why.** Claude Code keeps a cache of your conversation for 1 hour or 5 minutes (each reply's record says which), and every message that uses it starts that time again. While it is alive, a new message re-reads the conversation at a small fraction of the normal price. Once it has run out, the next message sends the whole conversation again and pays the cache-writing price: more than the normal price. A cache belongs to one model, so changing the model in the middle of a chat does the same.
 
@@ -403,7 +403,7 @@ Since 0.18.0 the row above the prompt box can show one line, in the warning colo
 2. Leaving a big chat you will come back to? Run `/compact` before you leave.
 3. Do not change the model in a big warm chat.
 
-**Its limits.** The number is an estimate and an upper figure: it is the size of the conversation at the last reply, and the very start of it (Claude Code's own instructions and tools) can still be warm from another chat. In one measured case the line would have said about 84,000 tokens, and the first message after 3 days and 18 hours wrote about 82,000 tokens to the cache (it also changed the model). There is no money figure and no "you saved" claim for this line. Before release the line was checked on made-up records and in real Claude Code sessions where a test setting shortened the cache time to force the cold state; a real one-hour wait was not part of that check.
+**Its limits.** The number is an estimate, not a limit: it is the size of the conversation at the last reply, and the very start of it (Claude Code's own instructions and tools) can still be warm from another chat. In one measured case the line would have said about 84,000 tokens, and the first message after 3 days and 18 hours wrote about 82,000 tokens to the cache (it also changed the model). In a second measured case (Haiku, an hour idle), the line said about 70,600 tokens; the next message wrote about 49,000 to the cache, read about 24,500 from it, and sent about 73,500 in all, a little more than the line's figure. There is no money figure and no "you saved" claim for this line. Before release the line was checked on made-up records and in real Claude Code sessions where a test setting shortened the cache time to force the cold state; a real one-hour wait was not part of that check.
 
 **Proof, kept on your machine.** For the first reply after a cold chat or a model change, the router keeps one record in `cold/events.jsonl` in this machine's folder (`~/.model-effort-router`): the predicted size, what that reply really wrote to and read from the cache, how long the chat was idle, the cache time and the model before and after. Numbers and model names only. `router.py cold` prints the state of your newest chat here and those records, predicted against actual. `router.py cold off` switches the line off in this folder, for you alone (`cold on` brings it back); `{"cold": {"enabled": false}}` in a rules file does the same for everyone who uses it.
 

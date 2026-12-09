@@ -120,7 +120,7 @@ def main() -> int:
     st = C.chat_state(f, CFG, T0 + 3 * 86400 + 18 * 3600)
     kind, text = C.line_of(st, CFG)
     check(st["state"] == "cold" and st["cold_in_s"] == 0 and kind == "cold"
-          and text == "This chat has gone cold: your next message here re-reads up to about 84,000 tokens at full price. "
+          and text == "This chat has gone cold: your next message here re-reads about 84,000 tokens at full price. "
                       "For new work, start a new chat.",
           "after 3 days 18 hours: cold, and the line says about 84,000 tokens (the size rounded to whole thousands)", (st, text))
 
@@ -213,7 +213,7 @@ def main() -> int:
     print("== the model changed in a warm chat")
     st = C.chat_state(f, CFG, T0 + 600, "claude-sonnet-5-5")
     kind, text = C.line_of(st, CFG)
-    check(st["switched"] and kind == "model" and text == "You changed the model: your next message re-reads up to about 84,000 "
+    check(st["switched"] and kind == "model" and text == "You changed the model: your next message re-reads about 84,000 "
                                                          "tokens at full price. Change back to Opus 5.5 to keep the cheap rate.",
           "another model picked while warm: the line names the size and the model to change back to", (st, text))
     same = [C.chat_state(f, CFG, T0 + 600, m)["switched"] for m in ("claude-opus-5-5", "claude-opus-5-5[1m]", " claude-opus-5-5 ", "", "  ")]

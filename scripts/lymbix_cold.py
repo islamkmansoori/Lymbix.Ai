@@ -5,7 +5,7 @@ Claude Code keeps a prompt cache of the conversation for 1 hour or 5 minutes (th
 alive, a new message re-reads the conversation at a small fraction of the input price; once it has expired, or when
 the model is changed (a cache belongs to one model), the next message sends the whole conversation again as a cache
 write. This module reads the end of a chat's record file and says which of the two the chat is in, and how big the
-conversation was at its last reply: an upper figure for what the next message re-reads (the start of the prompt can
+conversation was at its last reply: an estimate of what the next message re-reads (the start of the prompt can
 still be warm from another chat).
 
 What it reads: only the end of the record file (`tail_bytes`, widened up to `max_tail_bytes` while no reply with

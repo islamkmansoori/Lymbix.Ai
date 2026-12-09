@@ -2654,9 +2654,9 @@ test('memory: a section that is not well formed is left out alone, and the board
 // ---- The cold-chat line (0.18.0): the router's `cold` block of `live --json`. The router decides and words it
 // ---- (tests/test_cold.py); here: where the row draws it, when it is taken away, and when the row asks again.
 const COLD_TEXT =
-  'This chat has gone cold: your next message here re-reads up to about 84,000 tokens at full price. For new work, start a new chat.'
+  'This chat has gone cold: your next message here re-reads about 84,000 tokens at full price. For new work, start a new chat.'
 const MODEL_TEXT =
-  'You changed the model: your next message re-reads up to about 84,000 tokens at full price. Change back to Opus 5.5 to keep the cheap rate.'
+  'You changed the model: your next message re-reads about 84,000 tokens at full price. Change back to Opus 5.5 to keep the cheap rate.'
 const coldBlock = (over: Record<string, unknown> = {}) => ({
   state: 'cold',
   show: true,
