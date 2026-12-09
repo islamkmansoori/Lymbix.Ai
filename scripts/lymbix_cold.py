@@ -83,7 +83,8 @@ def enabled(cfg: Dict[str, Any]) -> bool:
 def about_tokens(n: int) -> str:
     """A size as a person says it: whole thousands with groups (84,000); under a thousand, whole hundreds."""
     n = max(0, int(n))
-    return f"{(round(n, -3) if n >= 1000 else round(n, -2)):,}"
+    step = 1000 if n >= 1000 else 100
+    return f"{(n + step // 2) // step * step:,}"   # halves round up (82,500 is 83,000)
 
 
 # ---- reading the record ------------------------------------------------------------------------------------------
