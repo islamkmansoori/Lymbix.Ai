@@ -16,6 +16,8 @@
     python3 router.py routing --explain                      # what routing does here, in three short lines
     python3 router.py live                                   # this chat's agents, the model and tokens of each, and
                                                              # the estimated saving so far (list prices, not a bill)
+    python3 router.py cold                                   # has this chat's prompt cache gone cold; the returns
+                                                             # recorded (`cold off`, `cold on` switch the row's line)
     python3 router.py budget                                 # spend against your daily, weekly, monthly limits
     python3 router.py record TASK.md --ran sonnet/high --first-try pass
     python3 router.py summary                                # the outcome log, with suggested point changes
@@ -137,7 +139,7 @@ def plugin_hooks() -> Dict[str, Any]:
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.17.1"
+VERSION = "0.18.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -5019,11 +5021,27 @@ def write_value_html(out: Dict[str, Any], cfg: Dict[str, Any], path: Optional[pa
         return False, "", f"The report could not be written to {target} ({e.strerror or type(e).__name__})."
 
 
+def cold_block(cwd: pathlib.Path, cfg: Dict[str, Any], transcript: Optional[pathlib.Path], session: str,
+               chat_model: str, now: float, record: bool) -> Optional[Dict[str, Any]]:
+    """The cold-chat block of `live --json` (`lymbix_cold.block`): whether the chat's prompt cache has gone cold, or
+    the model was changed while it is warm, and the one line the row shows then. `None` where this copy has no such
+    module, the feature is off or anything goes wrong: the row then has no such line."""
+    try:
+        sys.modules.setdefault("router", sys.modules[__name__])
+        _own_folder_on_path()
+        import lymbix_cold
+        project = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+        return lymbix_cold.block(transcript, session, cfg, now, chat_model, project, record)
+    except Exception:  # noqa: BLE001  the line is an extra: whatever goes wrong, the board goes on without it
+        return None
+
+
 def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathlib.Path] = None, session: str = "",
                 transcript: Optional[pathlib.Path] = None, folder: Optional[pathlib.Path] = None,
-                now: Optional[float] = None, use_cache: bool = True) -> Dict[str, Any]:
+                now: Optional[float] = None, use_cache: bool = True, chat_model: str = "") -> Dict[str, Any]:
     """Everything `live --json` prints: the switch's own answer, the figure for the row, the board ready to draw,
-    the numbers behind it, and how soon to ask again (0: no need until something happens)."""
+    the numbers behind it, how soon to ask again (0: no need until something happens), and, where the cold-chat line
+    is on, its block (`cold`; `chat_model` is the model the chat is set to now, as Claude Code says it)."""
     lv = live_rules(cfg)
     st = live_state(cwd, cfg, session, transcript, folder, now, use_cache)
     try:
@@ -5061,12 +5079,17 @@ def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathli
     mem = memory_cached(cwd, cfg, time.time() if now is None else now, use_cache)
     if mem:
         board["memory"] = mem
-    return {"live": LIVE_FORMAT, "version": VERSION, "session": st["session"], "found": st["found"],
-            "complete": st["complete"], "routing": routing, "ticker": ticker, "activity": activity,
-            "line": status_line(bool(routing["on"]), ticker, n_work), "pulse": pulse,
-            "chips": live_chips(bool(routing["on"]), int(st["numbers"]["total"]["routed"]), bool(st["complete"]), working, cfg),
-            "board": board, "numbers": st["numbers"], "refresh_ms": refresh,
-            "took_ms": st["took_ms"]}
+    out = {"live": LIVE_FORMAT, "version": VERSION, "session": st["session"], "found": st["found"],
+           "complete": st["complete"], "routing": routing, "ticker": ticker, "activity": activity,
+           "line": status_line(bool(routing["on"]), ticker, n_work), "pulse": pulse,
+           "chips": live_chips(bool(routing["on"]), int(st["numbers"]["total"]["routed"]), bool(st["complete"]), working, cfg),
+           "board": board, "numbers": st["numbers"], "refresh_ms": refresh,
+           "took_ms": st["took_ms"]}
+    chat_file = transcript or ((folder or projects_dir_for(cwd)) / (st["session"] + ".jsonl") if st["session"] else None)
+    cold = cold_block(cwd, cfg, chat_file, st["session"], chat_model, time.time() if now is None else now, use_cache)
+    if cold is not None:
+        out["cold"] = cold
+    return out
 
 
 # ---- command line --------------------------------------------------------------------------------------------
@@ -5127,7 +5150,19 @@ def main(argv: List[str]) -> int:
     lv.add_argument("--projects-dir", type=pathlib.Path,
                     help="transcript folder; default: this folder's under ~/.claude/projects")
     lv.add_argument("--no-cache", action="store_true", help="read everything again and keep nothing")
+    lv.add_argument("--chat-model", default="", help="the model the chat is set to now, as Claude Code says it "
+                                                     "(for the cold-chat line: a model changed in a warm chat)")
     lv.add_argument("--json", action="store_true")
+    co = sub.add_parser("cold", help="the cold-chat line: whether this chat's prompt cache has gone cold, and the "
+                                     "returns recorded (`cold off` and `cold on` switch the line here, for you alone)")
+    co.add_argument("switch", nargs="?", choices=("on", "off"), help="switch the line on or off in this folder")
+    co.add_argument("--session", default="", help="the chat's session id (default: the newest chat of this folder)")
+    co.add_argument("--transcript", type=pathlib.Path, help="the chat's own record file (default: found by --session)")
+    co.add_argument("--projects-dir", type=pathlib.Path,
+                    help="transcript folder; default: this folder's under ~/.claude/projects")
+    co.add_argument("--chat-model", default="", help="the model the chat is set to now")
+    co.add_argument("--last", type=int, default=10, help="how many recorded returns to list (default 10)")
+    co.add_argument("--json", action="store_true")
     cu = sub.add_parser("currency", help="the currency money is shown in: `currency` shows it, `currency auto` or "
                                          "`currency AED` sets it (display only; numbers, prices and `report` stay US dollars)")
     cu.add_argument("value", nargs="?", help="auto, or an ISO code from the rate table (AED, EUR, INR, ...)")
@@ -5245,7 +5280,7 @@ def main(argv: List[str]) -> int:
         here = pathlib.Path.cwd()
         try:
             ans = live_answer(here, cfg, a.config or here / PROJECT_CONFIG, a.session, a.transcript, a.projects_dir,
-                              use_cache=not a.no_cache)
+                              use_cache=not a.no_cache, chat_model=a.chat_model)
         except Exception as e:  # noqa: BLE001  a board that cannot be read says so in one line, never a traceback
             bad = f"The board could not be read ({type(e).__name__}: {e})."
             print(json.dumps({"error": bad}) if a.json else bad)
@@ -5257,6 +5292,39 @@ def main(argv: List[str]) -> int:
             print(json.dumps({"error": bad}) if a.json else bad)
             return 2
         print(text) if a.json else say(text)
+        return 0
+    if a.cmd == "cold":
+        sys.modules.setdefault("router", sys.modules[__name__])   # lymbix_cold uses this module, not a second copy
+        try:
+            _own_folder_on_path()
+            import lymbix_cold
+        except ImportError:
+            print("This copy of the router has no cold-chat module (it comes with the plugin).")
+            return 1
+        here = pathlib.Path.cwd()
+        project = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or here)
+        if a.switch:
+            ok, problems = lymbix_cold.set_cold(project, a.switch == "on")
+            try:
+                cfg = load_config(a.config)
+            except ValueError:
+                pass
+            c = lymbix_cold.rules(cfg)
+            said = [lymbix_cold.word(c, "switched_" + a.switch)] if ok else problems
+            print(json.dumps({"ok": ok, "on": lymbix_cold.enabled(cfg), "lines": said}) if a.json else "\n".join(said))
+            return 0 if ok else 1
+        chat = a.transcript
+        if chat is None:
+            sdir = a.projects_dir or projects_dir_for(here)
+            if a.session and SAFE_ID.match(a.session):
+                chat = sdir / (a.session + ".jsonl")
+            else:
+                try:
+                    found = sorted(sdir.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)
+                except OSError:
+                    found = []
+                chat = found[-1] if found else None
+        say(lymbix_cold.command(chat, cfg, time.time(), a.chat_model, a.json, max(0, a.last)))
         return 0
     if a.cmd == "currency":
         ok, said, problem = True, "", ""
