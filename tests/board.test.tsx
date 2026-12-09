@@ -2650,3 +2650,213 @@ test('memory: a section that is not well formed is left out alone, and the board
     await ui.unmount()
   }
 })
+
+// ---- The cold-chat line (0.18.0): the router's `cold` block of `live --json`. The router decides and words it
+// ---- (tests/test_cold.py); here: where the row draws it, when it is taken away, and when the row asks again.
+const COLD_TEXT =
+  'This chat has gone cold: your next message here re-reads up to about 84,000 tokens at full price. For new work, start a new chat.'
+const MODEL_TEXT =
+  'You changed the model: your next message re-reads up to about 84,000 tokens at full price. Change back to Opus 5.5 to keep the cheap rate.'
+const coldBlock = (over: Record<string, unknown> = {}) => ({
+  state: 'cold',
+  show: true,
+  kind: 'cold',
+  text: COLD_TEXT,
+  tokens: 83908,
+  lifetime: 3600,
+  idle_s: 324000,
+  switched: false,
+  check_ms: 60000,
+  cold_in_ms: 0,
+  ...over,
+})
+const WARM = coldBlock({ state: 'warm', show: false, kind: '', text: '', idle_s: 60, cold_in_ms: 3_840_000 })
+// The askings for the board (with or without the model the chat is set to).
+const liveAsks = (calls: string[][]) => calls.filter(c => c[0] === 'live' && c.includes('--json')).length
+
+test('cold line: the last line of the row, in the warning colour, on every surface; a drawer takes its place and closing brings it back', async ($, on) => {
+  const { world } = rowEngine(on)
+
+  world.liveExtra = { cold: coldBlock() }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const items = await walk(ui)
+
+    expect(items.indexOf(`text:${COLD_TEXT}`), surface).toBe(items.length - 1)
+    expect(items.indexOf('button:close'), surface).toBe(items.length - 2) // right under the top line
+    expect((await ui.find({ type: 'Text', text: COLD_TEXT }))?.props.color, surface).toBe('warning')
+
+    for (const key of ['live', 'help']) {
+      await ui.press({ key })
+      expect(await ui.find({ type: 'Text', text: COLD_TEXT }), `${surface} ${key} open`).toBeUndefined()
+      await ui.press({ key })
+      expect(await ui.find({ type: 'Text', text: COLD_TEXT }), `${surface} ${key} closed`).toBeDefined()
+    }
+
+    await ui.unmount()
+  }
+})
+
+test('cold line: a folded row keeps it under its one line; the small form and the full row draw it too', async ($, on) => {
+  const { world, clock } = rowEngine(on)
+
+  world.liveExtra = { cold: coldBlock() }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+
+    await ui.press({ key: 'close' }) // nothing open: the row folds
+    await clock.settle()
+    expect(await ui.find({ type: 'Button', key: 'show' }), surface).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: COLD_TEXT }), surface).toBeDefined()
+    await ui.press({ key: 'show' })
+    await clock.settle()
+    await ui.unmount()
+  }
+
+  for (const band of ['compact', 'always']) {
+    world.band = band
+    await $.turn.complete(TURN_END)
+    await clock.settle()
+
+    for (const surface of SURFACES) {
+      const ui = await $.ui.mount({ ...BAND, surface })
+
+      expect(await ui.find({ type: 'Text', text: COLD_TEXT }), `${band} ${surface}`).toBeDefined()
+      expect((await ui.find({ type: 'Text', text: COLD_TEXT }))?.props.color, `${band} ${surface}`).toBe('warning')
+      await ui.unmount()
+    }
+  }
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+
+  await ui.press({ key: 'live' }) // the full row: the board takes its place
+  expect(await ui.find({ type: 'Text', text: COLD_TEXT })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('cold line: nothing where the router says not to show, sends no words, sends a malformed block, or the board is old', async ($, on) => {
+  const { world, clock } = rowEngine(on)
+
+  world.liveExtra = { cold: coldBlock({ show: false }) }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await ui.find({ type: 'Text', text: COLD_TEXT })).toBeUndefined()
+
+  for (const cold of [coldBlock({ text: '' }), coldBlock({ check_ms: '60000' }), coldBlock({ show: 'yes' }), 'cold', null]) {
+    world.liveExtra = { cold }
+    await $.turn.complete(TURN_END)
+    await clock.settle()
+    expect(await ui.find({ type: 'Text', text: /gone cold/ }), JSON.stringify(cold)).toBeUndefined()
+    expect(await ui.find({ type: 'Button', key: 'live' }), JSON.stringify(cold)).toBeDefined() // the row stays whole
+  }
+
+  world.liveExtra = { cold: coldBlock() }
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: COLD_TEXT })).toBeDefined()
+
+  world.liveError = 'The board could not be read (ValueError: x).' // the next call fails: the board is old
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: COLD_TEXT })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('cold line: the next reply takes it away, and the changed-model line is drawn the same way', async ($, on) => {
+  const { world, clock } = rowEngine(on)
+
+  world.liveExtra = { cold: coldBlock() }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  expect(await ui.find({ type: 'Text', text: COLD_TEXT })).toBeDefined()
+  world.liveExtra = { cold: WARM } // the person sent a message and Claude answered: the chat is warm again
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: COLD_TEXT })).toBeUndefined()
+
+  world.liveExtra = { cold: coldBlock({ state: 'warm', kind: 'model', text: MODEL_TEXT, switched: true, cold_in_ms: 3_000_000 }) }
+  await $.turn.complete(TURN_END)
+  await clock.settle()
+  expect((await ui.find({ type: 'Text', text: MODEL_TEXT }))?.props.color).toBe('warning')
+  await ui.unmount()
+})
+
+test('cold check: one look a minute runs nothing until the time the router named; then one asking, and none after', async ($, on) => {
+  const { world, calls, clock } = rowEngine(on)
+
+  world.liveExtra = { cold: { ...WARM, cold_in_ms: 150_000 } }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  const before = liveAsks(calls)
+  const runs = calls.length
+
+  await clock.advance(60_000)
+  await clock.advance(60_000) // two looks, before the chat would be cold: no program is run
+  expect([liveAsks(calls), calls.length]).toEqual([before, runs])
+  expect(await ui.find({ type: 'Text', text: COLD_TEXT })).toBeUndefined()
+
+  world.liveExtra = { cold: coldBlock() }
+  await clock.advance(60_000) // the look after the router's time: one asking, and the line is there
+  await clock.settle()
+  expect(liveAsks(calls)).toBe(before + 1)
+  expect(await ui.find({ type: 'Text', text: COLD_TEXT })).toBeDefined()
+
+  await clock.advance(600_000) // cold already: the looks ask nothing more
+  expect(liveAsks(calls)).toBe(before + 1)
+  await ui.unmount()
+})
+
+test('cold check: a model changed in the picker is seen at the next look and sent with the asking; the same model asks nothing', async ($, on) => {
+  const { world, calls, clock } = rowEngine(on)
+
+  world.chatModel = 'claude-opus-5-5'
+  world.liveExtra = { cold: WARM }
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  const lastAsk = () => calls.filter(c => c[0] === 'live' && c.includes('--json')).at(-1)?.join(' ')
+
+  expect(lastAsk()).toBe('live --json --session S1 --transcript /chats/S1.jsonl --chat-model claude-opus-5-5')
+
+  const before = liveAsks(calls)
+
+  await clock.advance(60_000)
+  expect(liveAsks(calls)).toBe(before)
+
+  world.chatModel = 'claude-sonnet-5-5'
+  world.liveExtra = { cold: coldBlock({ state: 'warm', kind: 'model', text: MODEL_TEXT, switched: true, cold_in_ms: 3_000_000 }) }
+  await clock.advance(60_000)
+  await clock.settle()
+  expect(liveAsks(calls)).toBe(before + 1)
+  expect(lastAsk()).toBe('live --json --session S1 --transcript /chats/S1.jsonl --chat-model claude-sonnet-5-5')
+  expect(await ui.find({ type: 'Text', text: MODEL_TEXT })).toBeDefined()
+
+  await clock.advance(60_000)
+  expect(liveAsks(calls)).toBe(before + 1)
+  await ui.unmount()
+})
+
+test('cold check: without a cold block (switched off, or an older router) there is no look and nothing is asked on a timer', async ($, on) => {
+  const { world, calls, clock } = rowEngine(on)
+
+  world.chatModel = 'claude-opus-5-5'
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  const runs = calls.length
+
+  world.chatModel = 'claude-sonnet-5-5'
+  await clock.advance(600_000)
+  expect(calls.length).toBe(runs)
+  expect(await ui.find({ type: 'Text', text: /gone cold|changed the model/ })).toBeUndefined()
+  await ui.unmount()
+})
