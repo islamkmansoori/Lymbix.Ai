@@ -4,7 +4,7 @@
 // Nothing in this file decides or words anything, except the one sentence shown when no Python answers.
 import type { EngineInterface } from 'claude-code'
 
-import type { Activity, Board, Memory, Plan, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
+import type { Activity, Board, Cold, Memory, Plan, Chips, Currency, Dash, Live, Pulse, Routing } from '../types'
 import { getRow, keepLive, keepRouting, keepTrouble } from './state'
 
 const PYTHONS: readonly (readonly string[])[] = [['python3'], ['python'], ['py', '-3']]
@@ -20,6 +20,8 @@ let python: readonly string[] | null = null // the first Python that answered
 let session = '' // the last session id the engine gave
 let transcript = '' // the last transcript file the engine named
 let line: Promise<unknown> = Promise.resolve() // the calls, one behind the other
+let modelAsked = '' // the model the chat was set to when the board was last asked for ('' where the engine did not say)
+let coldNow: Cold | null = null // the cold-chat block of the board's last answer; null: none came
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -102,6 +104,14 @@ const isDash = (value: unknown): value is Dash =>
   (value.cost === null || isBar(value.cost)) &&
   (value.mix === null || isBar(value.mix)) &&
   (value.gap === undefined || typeof value.gap === 'string')
+
+// Whether `cold` of the board's answer is well formed: whether to show the line, its words, and the two timings.
+const isCold = (value: unknown): value is Cold =>
+  isRecord(value) &&
+  typeof value.show === 'boolean' &&
+  typeof value.text === 'string' &&
+  typeof value.check_ms === 'number' &&
+  typeof value.cold_in_ms === 'number'
 
 // Whether `memory` of the board is well formed: the words, the switch, the tiles and the bars the section is drawn from.
 const isMemory = (value: unknown): value is Memory =>
@@ -297,7 +307,8 @@ const parse = (out: string | null): unknown => {
   }
 }
 
-// The session and its transcript file, asked for each time: a cleared chat is another session.
+// The session, its transcript file and the model the chat is set to, asked for each time: a cleared chat is another
+// session, and the model can be changed at any time. Every asking reads all three, so calls keep the order they began in.
 async function where($: EngineInterface) {
   try {
     session = await $.session.id()
@@ -315,9 +326,12 @@ async function where($: EngineInterface) {
     // an older Claude Code cannot say: the router then works the file out from the session
   }
 
+  const model = await chatModel($)
+
   return {
     session: session === '' ? [] : ['--session', session],
     transcript: transcript === '' ? [] : ['--transcript', transcript],
+    model,
   }
 }
 
@@ -460,11 +474,35 @@ export async function askValue($: EngineInterface) {
   return verdict(parse(await run($, ['value', '--html', '--open', '--json', ...(await windows($))])))
 }
 
-// Asks for the board of this chat and keeps it, with the row's answer that comes in it.
+// The model the chat is set to now, as the engine says it (it follows the model picker and /model at once, before the
+// next prompt); '' where it cannot say. Asking it runs no program.
+export async function chatModel($: EngineInterface) {
+  try {
+    const model = await $.session.model()
+
+    return typeof model === 'string' ? model.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+// The model the board was last asked for with, and the cold-chat block of its last answer (null: none came).
+export const lastModelAsked = () => modelAsked
+export const lastCold = () => coldNow
+
+// Asks for the board of this chat and keeps it, with the row's answer that comes in it. The model the chat is set to
+// goes with it, so the router can say when it was changed in a warm chat.
 // Gives back the router's interval for the next asking, in milliseconds; 0 when it named none.
 export async function askLive($: EngineInterface) {
   const at = await where($)
-  const answer = parse(await run($, ['live', '--json', ...at.session, ...at.transcript]))
+
+  modelAsked = at.model
+
+  const answer = parse(
+    await run($, ['live', '--json', ...at.session, ...at.transcript, ...(at.model === '' ? [] : ['--chat-model', at.model])]),
+  )
+
+  coldNow = isRecord(answer) && isCold(answer.cold) ? answer.cold : null
 
   if (isRecord(answer) && isRouting(answer.routing) && isBoard(answer.board)) {
     await keepRouting($, tidy(answer.routing))
@@ -476,6 +514,7 @@ export async function askLive($: EngineInterface) {
       ...(isPulse(answer.pulse) ? { pulse: answer.pulse } : {}),
       ...(isChips(answer.chips) ? { chips: answer.chips } : {}),
       ...(isActivity(answer.activity) ? { activity: answer.activity } : {}),
+      ...(coldNow === null ? {} : { cold: coldNow }),
     })
 
     return typeof answer.refresh_ms === 'number' ? answer.refresh_ms : 0

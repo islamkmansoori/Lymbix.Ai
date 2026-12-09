@@ -241,6 +241,25 @@ export type Chips = {
   for_ms: number
 }
 
+// The cold-chat line (`cold` of `live --json`): whether the chat's prompt cache has gone cold, or the model was changed
+// while it is warm, and the one sentence the row shows then. `show` and `text` are all the drawing reads; `state`
+// (`warm`, `cold` or `unknown`), `kind` (the line's reason, or empty), `tokens` (the conversation's size at the last
+// reply), `lifetime` (seconds, 0 unknown), `idle_s` and `switched` are the router's, for a reader of the answer.
+// `check_ms` is how often the row looks again with no program run; `cold_in_ms` how long until the router would call the
+// chat cold if nothing happens (0: it already is, or never). Missing where the line is switched off or the router is older.
+export type Cold = {
+  state: string
+  show: boolean
+  kind: string
+  text: string
+  tokens: number
+  lifetime: number
+  idle_s: number
+  switched: boolean
+  check_ms: number
+  cold_in_ms: number
+}
+
 export type Live = {
   ticker: Ticker | null
   board: Board
@@ -250,6 +269,8 @@ export type Live = {
   chips?: Chips
   // The agents' activity, as `Routing.activity` but fresher (`row` form).
   activity?: Activity
+  // The cold-chat line; missing where it is off.
+  cold?: Cold
 }
 
 // The row: the router's last answer, or why there is none, and the router's own label for that.

@@ -5,7 +5,7 @@
 import type { EngineInterface, RenderInput, Timer } from 'claude-code'
 
 import type { Bar, BoardState, Column, Line, Memory, Tile, Tone } from '../types'
-import { askLive, askMemory, askValue } from './ask'
+import { askLive, askMemory, askValue, chatModel, lastCold, lastModelAsked } from './ask'
 import { bar as barSvg, headline, headlineWidth, icon, svgOf } from './art'
 import { hide, isHidden, isOpen, isConfirming, show, startDelay } from './state'
 
@@ -78,6 +78,61 @@ export const leaveBoard = () => {
   stopTimer()
 }
 
+// ---- The cold-chat check. While the router sends a cold-chat block, the row looks once per its `check_ms`: it reads
+// ---- the clock and the model the chat is set to (no program is run, no model is asked), and asks the router again
+// ---- only when the time the router named has come (the chat would now be called cold) or the model was changed.
+let coldTimer: Timer | null = null
+let coldEvery = 0 // the interval the timer runs at, in milliseconds
+let coldDue = 0 // the clock time from which the router would call the chat cold; 0: no such time
+let isColdLooking = false
+
+async function lookCold($: EngineInterface) {
+  if (isColdLooking) {
+    return
+  }
+
+  isColdLooking = true
+
+  try {
+    const now = await $.clock.now()
+    const model = await chatModel($)
+
+    if ((coldDue > 0 && now >= coldDue) || (model !== '' && model !== lastModelAsked())) {
+      coldDue = 0
+      await refresh($)
+    }
+  } catch {
+    // the next look tries again
+  } finally {
+    isColdLooking = false
+  }
+}
+
+// After each asking: the check follows the router's last block; without one (the line is off, the router is older, or
+// the call failed) there is no check until the next answer brings one.
+async function keepColdCheck($: EngineInterface) {
+  const cold = lastCold()
+
+  if (cold === null || cold.check_ms <= 0) {
+    coldTimer?.cancel()
+    coldTimer = null
+    coldEvery = 0
+    coldDue = 0
+
+    return
+  }
+
+  coldDue = cold.cold_in_ms > 0 ? (await $.clock.now()) + cold.cold_in_ms : 0
+
+  if (coldTimer === null || coldEvery !== cold.check_ms) {
+    coldTimer?.cancel()
+    coldEvery = cold.check_ms
+    coldTimer = $.clock.every(cold.check_ms, () => {
+      void lookCold($)
+    })
+  }
+}
+
 // Asks the router for the board once, however many callers ask while it answers, and then waits the router's
 // interval before the next asking, but only while the board is open or the row has a heartbeat to keep. Never throws.
 export async function refresh($: EngineInterface) {
@@ -99,6 +154,7 @@ export async function refresh($: EngineInterface) {
       ms = await askLive($)
     } while (isAskedAgain)
 
+    await keepColdCheck($)
     stopTimer()
 
     if (ms && ((isShown && !(await isHidden($))) || (await isConfirming($)))) {

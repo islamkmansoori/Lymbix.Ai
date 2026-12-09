@@ -212,6 +212,7 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
     pulse: null as { lines: string[]; ms: number; for_ms: number } | null,
     rowChips: null as unknown, // the same, as the row's own answer sends them
     chips: null as unknown, // the small row's buttons and marks, as the board sends them (none: left out)
+    chatModel: '', // the model the chat is set to now, as the engine says it ('' it cannot say)
     // Changes the board before it is sent, for the dashboard's cases: `(board) => board with a `dash``.
     tweak: null as ((board: Record<string, unknown>) => Record<string, unknown>) | null,
   }
@@ -296,6 +297,8 @@ const engine = (on: On, scene: keyof typeof SCENES) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'S1' }))
   on('session.info', () => ({ value: { transcriptPath: '/chats/S1.jsonl' } }))
+  // The model the chat is set to, as the engine says it: empty (the engine cannot say) unless a test sets one.
+  on('session.model', () => ({ value: world.chatModel }))
   on('command.register', () => ({ value: { command: 'routing' } }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('tool.call', async () => {

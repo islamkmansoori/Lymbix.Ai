@@ -19,6 +19,18 @@ const PART = 'help'
 // A fixed address per bubble. It is never opened: a press is answered by the plugin, and the extension shows it as a tooltip.
 const HREFS = { open: 'http://lymbix/row', agents: 'http://lymbix/live-board' } as const
 
+// The cold-chat line is drawn in the theme's own warning colour (presentation only: the words are the router's).
+const COLD_COLOR = 'warning'
+
+// The cold-chat line: the router's sentence, while its block says to show it and the board's answer is not old; '' for
+// none. It is drawn under the row's top line while no drawer is open: a drawer is what the person asked to see, and the
+// band is cut at a fixed height, so the two never take its room together.
+const coldWords = (seen: Awaited<ReturnType<typeof see>>) => {
+  const cold = seen.board.isStale ? undefined : seen.board.answer?.cold
+
+  return cold !== undefined && cold.show && cold.text !== '' ? cold.text : ''
+}
+
 // The router's words, with markdown's special characters escaped so that a word can never break the link.
 const escapeWords = (words: string) => words.replace(/[\\[\]*_`<>]/g, one => `\\${one}`)
 
@@ -167,8 +179,8 @@ function drawSmall($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen: Awai
     </Box>
   )
   const make = e.surface === 'vscode' ? bubble : chip
-
-  return (
+  const coldText = coldWords(seen)
+  const small = (
     <Box columnGap={e.surface === 'vscode' ? 1.5 : 2} rowGap={e.surface === 'vscode' ? 0.5 : 0} alignItems="center" flexWrap="wrap">
       {Svg === undefined || now === null ? null : <Svg source={MARK} alt={now.name} width={16} height={16} />}
       {chips === undefined
@@ -180,6 +192,17 @@ function drawSmall($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen: Awai
       {ticker !== null && ticker.estimate === true ? (
         figure(Box, Text, ticker)
       ) : null}
+    </Box>
+  )
+
+  return coldText === '' ? (
+    small
+  ) : (
+    <Box flexDirection="column">
+      {small}
+      <Text key="cold-line" color={COLD_COLOR}>
+        {coldText}
+      </Text>
     </Box>
   )
 }
@@ -325,6 +348,11 @@ export async function drawRow($: EngineInterface, e: RenderInput<'AbovePrompt'>)
           </Button>
         ) : null}
       </Box>
+      {coldWords(seen) === '' || isHelpOpen || isLiveOpen ? null : (
+        <Text key="cold-line" color={COLD_COLOR}>
+          {coldWords(seen)}
+        </Text>
+      )}
       {explainer}
       {isLiveOpen ? await drawBoard($, e, seen.board, now.words.stale) : null}
     </Box>
@@ -359,15 +387,32 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen:
   const wordsOf = now.words
   const mark = Svg === undefined ? null : <Svg source={MARK} alt={now.name} width={20} height={20} />
 
-  // A row that is folded away: the mark, what it says, and the button that brings it back.
+  const coldText = coldWords(seen)
+  const coldLine =
+    coldText === '' ? null : (
+      <Text key="cold-line" color={COLD_COLOR}>
+        {coldText}
+      </Text>
+    )
+
+  // A row that is folded away: the mark, what it says, and the button that brings it back; the cold-chat line under it.
   if (seen.folded) {
-    return (
+    const shown = (
       <Box columnGap={1} alignItems="center">
         {Svg === undefined ? null : <Svg source={MARK} alt={now.name} width={16} height={16} />}
         <Text dimColor>{wordsOf.hidden ?? ''}</Text>
         <Button key="show" plain dimColor onPress={() => openRow($).then(() => refresh($))}>
           {wordsOf.show ?? ''}
         </Button>
+      </Box>
+    )
+
+    return coldLine === null ? (
+      shown
+    ) : (
+      <Box flexDirection="column" rowGap={0.08}>
+        {shown}
+        {coldLine}
       </Box>
     )
   }
@@ -553,6 +598,7 @@ async function drawBand($: EngineInterface, e: RenderInput<'AbovePrompt'>, seen:
           </Button>
         </Box>
       </Box>
+      {isHelpOpen || isLiveOpen || isMemoryOpen ? null : coldLine}
       {explainer}
       {isLiveOpen ? (
         <Box flexDirection="column" rowGap={0.08}>

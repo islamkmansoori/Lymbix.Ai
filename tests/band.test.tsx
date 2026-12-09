@@ -192,6 +192,7 @@ const engine = (on: On, first: Record<string, unknown> = {}) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'S1' }))
   on('session.info', () => ({ value: { transcriptPath: '/chats/S1.jsonl' } }))
+  on('session.model', () => ({ value: '' })) // the engine cannot say which model the chat is set to
   on('command.register', () => ({ value: { command: 'routing' } }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('tool.call', (_, e) => {
