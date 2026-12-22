@@ -654,6 +654,60 @@
       "switched_off": "The cold-chat line is now OFF in this folder, for you alone. `router.py cold on` turns it back on."
     }
   },
+  "slim": {
+    "_about": "One long chat, kept small (hooks/slim.ts, scripts/slim_hook.py and `router.py slim`). A chat re-reads its whole conversation on every model call, so its size decides what each step costs. enabled: false switches all of it off (`router.py slim off` writes it in your own local file for this folder). compact_tokens: after an answer, a chat at least this big is compacted with Claude Code's own /compact, unless you send the next prompt within wait_seconds. window_tokens: Claude Code's auto-compact window for the session, so a very long turn is compacted too (Claude Code starts about 33,000 below it; 0 leaves it alone; one you set yourself, in your settings or in CLAUDE_CODE_AUTO_COMPACT_WINDOW, always wins). grown_tokens: after a compaction the chat must grow this much before the next one. idle_compact: a chat of idle_tokens or more that has been quiet for most of its 1-hour cache time is compacted idle_lead_seconds before the cache expires, while reading it is still cheap; it uses some of your plan even if you never come back to the chat. output_chars: a Bash output longer than this enters the chat as its start, its error lines and its end, and the full text is kept in a file beside the chat's record (0 leaves outputs alone; under 4,000 characters nothing is ever shortened); reading_chars: the same for commands that show a file or a diff (reading_commands, regular expressions matched at the start of each step). error_lines: what an error line looks like. picture_tokens: a picture read from a file that would take more than this (width x height / 750) is made smaller, to about picture_target_tokens, where the machine has sips or ImageMagick (0 leaves pictures alone). events_max: lines kept in `slim/events.jsonl` in this machine's folder (numbers only). Where the numbers come from: a replay of 40 recorded chats; between 100,000 and 200,000 the cost was flat, and lower it rose again, because each compaction costs something too. words: every sentence it prints.",
+    "enabled": true,
+    "compact_tokens": 120000,
+    "window_tokens": 200000,
+    "grown_tokens": 60000,
+    "wait_seconds": 5,
+    "idle_compact": true,
+    "idle_tokens": 80000,
+    "idle_lead_seconds": 300,
+    "output_chars": 8000,
+    "reading_chars": 12000,
+    "reading_commands": [
+      "(sudo\\s+)?(cat|bat|sed|head|tail|less|nl|awk|jq)\\b",
+      "git\\s+(-C\\s+\\S+\\s+)?(show|diff|blame)\\b"
+    ],
+    "error_lines": [
+      "(?i:\\b(error|errors|failed|failure|fatal|panic|exception|traceback|cannot|not found|denied)\\b)",
+      "^(FAIL|E  )",
+      "✘|✗|✖"
+    ],
+    "picture_tokens": 2000,
+    "picture_target_tokens": 1500,
+    "events_max": 5000,
+    "words": {
+      "compact_turn": "Lymbix: this chat is at about {tokens} tokens, so it is being compacted now. You can keep working in it.",
+      "compact_idle": "Lymbix: this chat has about {tokens} tokens and its cache is about to expire, so it is being compacted now while that is cheap.",
+      "keep": "Keep every decision and its reason, every open task, every changed file with its path, and every exact figure. Leave out command output and file contents that can be read again.",
+      "output_note": "[Lymbix shortened this output: {chars} characters, {lines} lines in all. Lines {first} to {last} are not shown here. The full output is in {path}; read only the lines you need from it (Read with offset and limit, or grep).]",
+      "output_note_wide": "[Lymbix shortened this output: {chars} characters in all; its very long lines are cut. The full output is in {path}.]",
+      "output_errors": "[Lines among those not shown that look like errors, with their line numbers:]",
+      "picture_note": "Lymbix made this picture smaller for the chat: {width} x {height} instead of {full_width} x {full_height}. The file {path} is unchanged. If small print matters, crop that part into a new file and read that.",
+      "cli_title": "One long chat, kept small",
+      "cli_off": "(switched off here: `router.py slim on` turns it back on)",
+      "cli_rule_compact": "Compacts after an answer from {turn} tokens, and inside a long turn by Claude Code's window of {window}.",
+      "cli_rule_idle": "Compacts a quiet chat of {tokens} tokens or more shortly before its 1-hour cache expires.",
+      "cli_rule_output": "Shortens a Bash output over {chars} characters ({reading} for a file or a diff); the full text stays in a file.",
+      "cli_rule_picture": "Makes a picture smaller when it would take over {tokens} tokens.",
+      "cli_done": "Done on this machine so far (in all projects):",
+      "cli_done_turn": "  Compactions after an answer: {n} (size before {before} tokens, right after {after}, added up)",
+      "cli_done_idle": "  Compactions before the cache expired: {n} (size before {before} tokens, right after {after}, added up)",
+      "cli_done_output": "  Outputs shortened: {n} ({before} characters came, {after} went into the chat)",
+      "cli_done_picture": "  Pictures made smaller: {n} (about {before} tokens before, {after} after; an estimate)",
+      "cli_where": "Records (numbers only): {path}",
+      "switched_on": "Lymbix keeps chats small in this folder.",
+      "switched_off": "Lymbix no longer keeps chats small in this folder.",
+      "skills_found": "{n} of your own skills were never used in this project's chats. Their descriptions take about {tokens} tokens in every chat here (an estimate):",
+      "skills_how": "Nothing was changed. `router.py slim skills --apply` lists them by name only in this folder; Claude can still use each one.",
+      "skills_done": "These are now listed by name only in this folder (`skillOverrides` in {path}). Start a new session to see it. Take a line out of that file to undo it.",
+      "skills_none": "No skill of yours is unused here, or each one has a setting already.",
+      "skills_no_chats": "This project has no chats yet, so there is nothing to judge by.",
+      "skills_unreadable": "Could not use {path} ({why}). Nothing was changed."
+    }
+  },
   "band": {
     "show": "row",
     "name": "Lymbix-AI",

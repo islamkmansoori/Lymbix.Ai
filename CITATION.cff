@@ -5,8 +5,8 @@ type: software
 authors:
   - family-names: Mansoori
     given-names: Islam
-version: 0.18.0
-date-released: 2026-12-09
+version: 0.19.0
+date-released: 2026-12-23
 license: MIT
 repository-code: "https://github.com/islamkmansoori/Lymbix.Ai"
 keywords:

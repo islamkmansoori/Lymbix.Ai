@@ -25,7 +25,7 @@
   "programmingLanguage": "Python",
   "runtimePlatform": "Claude Code",
   "license": "https://opensource.org/licenses/MIT",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "author": {"@type": "Person", "name": "Islam Mansoori"},
   "keywords": "Claude Code, plugin, subagents, model selection, reasoning effort, LLM routing, cost, SWE-bench"
 }
@@ -109,6 +109,9 @@ th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; whi
 
 <h2>When a chat has gone cold</h2>
 <p>Since 0.18.0, when a big chat has sat idle past the time Claude Code keeps its prompt cache (1 hour or 5 minutes), or you changed the model in it, one line above the prompt box says so before you send: your next message there re-reads about so many tokens at full price. Back after more than an hour? Start a new chat for new work. Leaving a big chat you will come back to? Run <code>/compact</code> first. And do not change the model in a big warm chat. The number is an estimate; there is no money figure. <a href="kpis.html#cold">Is its number right?</a></p>
+
+<h2>One long chat, kept small</h2>
+<p>Since 0.19.0 you can do all your work in one chat. Claude re-reads the whole conversation at every step, so a big chat makes every step cost more. The plugin compacts the chat after an answer once it has about 120,000 tokens, lets Claude Code compact inside a very long turn, and compacts a big quiet chat shortly before its 1-hour cache expires. A long command output enters the chat as its start, its error lines and its end, with the full text in a file Claude can read; a very large picture is made smaller. <code>router.py slim</code> shows what was done, and <code>router.py slim off</code> switches it off in a folder.</p>
 
 <h2>What people report saving</h2>
 <p>The router sends nothing by itself. <code>router.py report</code> prints a short anonymous summary of what was saved (totals only, with the router's own choices kept apart from all model choice) and a link to post it if you choose. The posted reports are added up into <a href="https://github.com/islamkmansoori/Lymbix.Ai/blob/community-data/SAVINGS.md">the running total</a>: each person's own estimate, not verified.</p>

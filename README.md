@@ -28,6 +28,7 @@ In other words: an explainable **LLM router** (model routing) for Claude Code su
 - **Every project, and your other AI tools.** `link` routes subagents in every project on your machine, and puts guided rules and a skill into Codex and Antigravity. Outside Claude Code it is advice, not automatic.
 - **Memory that survives compaction.** Since 0.17.0 the plugin keeps your project's conversation on your own computer and shows, in the Live drawer, what it kept and what it put back, as plain counts and sizes. It stays quiet while the whole chat is in view. [How it works and what it shows](#memory-that-survives-compaction).
 - **Says when a chat has gone cold.** Since 0.18.0 one line above the prompt box warns, before you send, that your next message in a big chat will re-read the whole conversation at full price (the chat sat idle past its cache time, or you changed the model). Otherwise it shows nothing. [When it shows, and its limits](#when-a-chat-has-gone-cold).
+- **One long chat, kept small.** Since 0.19.0 you can do all your work in one chat: it is compacted by itself when it gets big, long command output is shortened (the full text stays in a file) and very large pictures are made smaller. [How it works, and how to switch it off](#one-long-chat-kept-small).
 - **Private.** Nothing about your code or your usage is sent anywhere. `report` prints a short anonymous summary of what was saved, which you may post if you choose.
 - **No dependencies.** Standard-library Python 3.9+, one config file, MIT.
 
@@ -407,6 +408,29 @@ Since 0.18.0 the row above the prompt box can show one line, in the warning colo
 
 **Proof, kept on your machine.** For the first reply after a cold chat or a model change, the router keeps one record in `cold/events.jsonl` in this machine's folder (`~/.model-effort-router`): the predicted size, what that reply really wrote to and read from the cache, how long the chat was idle, the cache time and the model before and after. Numbers and model names only. `router.py cold` prints the state of your newest chat here and those records, predicted against actual. `router.py cold off` switches the line off in this folder, for you alone (`cold on` brings it back); `{"cold": {"enabled": false}}` in a rules file does the same for everyone who uses it.
 
+## One long chat, kept small
+
+Claude re-reads the whole conversation at every step, so the size of a chat decides what each step costs. Since 0.19.0 the plugin keeps it small without you doing anything:
+
+| What makes a chat big | What the plugin does |
+|---|---|
+| A chat that goes on all day | After an answer, a chat of 120,000 tokens or more is compacted with Claude Code's own `/compact`. If you send the next prompt within 5 seconds, that goes first. |
+| One very long turn | Claude Code compacts inside the turn, at about 167,000 tokens (an auto-compact window of 200,000, for this session only). A window you set yourself always wins. |
+| A long break | A quiet chat of 80,000 tokens or more is compacted about 5 minutes before its 1-hour cache expires, while reading it is still cheap. |
+| Long command output | A Bash output over 8,000 characters (12,000 for a file or a diff) enters the chat as its start, its error lines and its end. The full text is in a file beside the chat's record, and Claude is told where. |
+| Very large pictures | A picture that would take over 2,000 tokens is made smaller, to about 1,500, where the machine has `sips` (every Mac) or ImageMagick. Your file is not changed. |
+| Skills you never use here | `router.py slim skills` lists them; `--apply` lists them by name only in this folder. Claude can still use each one. This is the one part that waits for you. |
+
+**After a compaction** Claude works from a summary, and [memory](#memory-that-survives-compaction) brings back matching lines from before. A summary leaves things out: for work where every earlier word matters, set the limits higher or switch it off.
+
+**What it costs.** Each compaction is a model call of its own. The one before a long break is made even if you never come back to that chat; `"slim": {"idle_compact": false}` stops only that one.
+
+**Where the limits come from.** 40 recorded chats of one user, replayed with different limits. Between 100,000 and 200,000 tokens the estimated cost was about the same, and at 80,000 it rose again, because compacting costs something too. At 120,000 the average step read about 103,000 tokens. It is a replay on one person's chats, not a promise for yours.
+
+**Where it does not work.** A one-shot `claude -p` run ends before there is anything to compact between turns. A chat you left with the computer asleep is not compacted, because its cache has expired by the time it wakes.
+
+**See it and change it.** `python3 scripts/router.py slim` shows the limits and what was done on this machine (numbers only, in `slim/events.jsonl` in `~/.model-effort-router`). `slim off` and `slim on` switch it in this folder, for you alone. Every limit is in `slim` in `config/default.json`, and a short rules file changes one: `{"slim": {"compact_tokens": 150000}}`.
+
 ## What you get, in numbers
 
 The key metric (cost per solved task on SWE-bench Verified), eight plain numbers a non-technical person can read, and how each one is made: **[KPIs and metrics](https://islamkmansoori.github.io/Lymbix.Ai/kpis.html)**. The page shows money in your own currency.
@@ -548,6 +572,7 @@ python3 scripts/router.py report                               # a short anonymo
 python3 scripts/router.py init                                 # .claude/model-router.json to edit
 python3 scripts/router.py memory                               # Lymbix memory here: what is saved, the index file; `memory search WORDS`
 python3 scripts/router.py cold                                 # has this chat gone cold; the returns recorded, predicted against actual
+python3 scripts/router.py slim                                 # how this chat is kept small and what was done; `slim off`, `slim skills`
 ```
 
 On Windows use `python` instead of `python3`.

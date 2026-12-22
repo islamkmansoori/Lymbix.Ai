@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.19.0
+One long chat, kept small: you can do all your work in one session.
+- Why: Claude re-reads the whole conversation at every step. In one user's recorded chats a step read about 158,000 tokens on average, and one chat passed 370,000.
+- After an answer, a chat of `slim.compact_tokens` (120,000) or more is compacted with Claude Code's own `/compact`. The next prompt goes first if it comes within `slim.wait_seconds`; a stopped turn is never followed by a compaction; after one, the chat has to grow by `slim.grown_tokens` before the next.
+- Inside a very long turn Claude Code compacts by itself: the plugin sets its auto-compact window to `slim.window_tokens` (200,000) for the session. Nothing is written to a settings file, and a window you set yourself wins.
+- A quiet chat of `slim.idle_tokens` (80,000) or more is compacted shortly before its 1-hour cache expires, while reading it is cheap. This uses some of your plan even if you never come back; `slim.idle_compact: false` stops it.
+- A Bash output over `slim.output_chars` (8,000 characters; 12,000 for a file or a diff) enters the chat as its start, its error lines and its end. The full text is written to a file beside the chat's record first, and Claude is told where.
+- A picture that would take over `slim.picture_tokens` (2,000) is made smaller, where the machine has `sips` or ImageMagick. The file is not changed.
+- `router.py slim` shows the limits and what was done; `slim off` and `slim on` switch it in this folder; `slim skills` lists your own skills this project never used, and `--apply` lists them by name only here.
+- Checked live in the session mode IDEs use: a chat compacted by itself and still knew what it had been told; one turn compacted three times and gave every value right; a shortened output was read back from its file.
+
 ## 0.18.0
 A line that says when a chat has gone cold, before the next message re-reads the whole conversation at full price.
 - Why: Claude Code keeps a prompt cache of the conversation for 1 hour or 5 minutes (each reply's record says which; every request that uses it starts the time again). While it is alive a new message re-reads the conversation at a small fraction of the input price; once it has expired, or after the model is changed (a cache belongs to one model), the next message writes the whole conversation to the cache again, at 1.25 or 2 times the input price.

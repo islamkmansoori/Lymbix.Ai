@@ -7,7 +7,7 @@
 // the whole row, and its Close button or `/routing close` shuts it to the small form again.
 //
 // This is the entry file: every hook is registered here, and what each one does is in the files beside it
-// (`state.ts` keeps, `ask.ts` asks, `row.tsx` and `board.tsx` draw). These files draw and ask. They hold no
+// (`state.ts` keeps, `ask.ts` asks, `row.tsx` and `board.tsx` draw, `slim.ts` keeps a long chat small). They hold no
 // rule, no price, no model name and no wording of a figure, and they make no decision: every answer comes from
 // `scripts/router.py routing` and `scripts/router.py live`, which they run, so the row, the command line and
 // the hook cannot disagree. They never change a tool call or a request.
@@ -22,6 +22,7 @@ import { askRouting, explainText, liveText, routingText } from './ask'
 import { openBoard, refresh, refreshSoon } from './board'
 import { closeRow, drawRow, openHelp } from './row'
 import { openRow } from './state'
+import { slimCompacted, slimStart, slimTurnEnded, slimTurnStarted } from './slim'
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -38,6 +39,7 @@ export const register: Register = on => {
 
     // The first prompt waits for this hook: the row's first answer is waited for two seconds and no longer.
     await Promise.race([refresh($), $.clock.sleep(2000).catch(() => undefined)])
+    void slimStart($)
 
     return next(e)
   })
@@ -96,9 +98,32 @@ export const register: Register = on => {
     return ran
   }).catch(($, e, next) => next(e))
 
+  // The chat's own turns and compactions, for `slim.ts`: a subagent's are not the chat's.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      slimTurnStarted()
+    }
+
+    return next(e)
+  })
+
+  on('session.compact', async ($, e, next) => {
+    const done = await next(e)
+
+    if (e.agentId === undefined && e.trigger !== 'precompute' && done.skip === undefined) {
+      slimCompacted(done.tokensAfter)
+    }
+
+    return done
+  })
+
   // A turn ended: the agents' numbers moved, and the switch may have been used from a terminal meanwhile.
   on('turn.complete', async ($, e, next) => {
     void refresh($)
+
+    if (e.agentId === undefined) {
+      void slimTurnEnded($, e.reason === 'answer')
+    }
 
     return next(e)
   })

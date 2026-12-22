@@ -1,5 +1,5 @@
 {
-  "description": "Route each subagent to a Claude model and effort chosen from its task, and keep a local memory of the conversation that survives compaction (Lymbix).",
+  "description": "Route each subagent to a Claude model and effort chosen from its task, and keep a local memory of the conversation that survives compaction, and keep a long chat small (Lymbix).",
   "modules": [
     "./band.tsx"
   ],
@@ -88,6 +88,18 @@
             "type": "command",
             "command": "for py in python3 python 'py -3'; do $py \"${CLAUDE_PLUGIN_ROOT}/scripts/memory_hook.py\" 2>/dev/null && exit 0; done; exit 0",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "for py in python3 python 'py -3'; do $py \"${CLAUDE_PLUGIN_ROOT}/scripts/slim_hook.py\" 2>/dev/null && exit 0; done; exit 0",
+            "timeout": 15
           }
         ]
       }

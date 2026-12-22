@@ -56,7 +56,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 HERE = pathlib.Path(__file__).resolve().parent
 DEFAULT_CONFIG = HERE.parent / "config" / "default.json"
@@ -132,14 +132,16 @@ def plugin_hooks() -> Dict[str, Any]:
         "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": hc["check"], "timeout": 10}]}]}
     for event, timeout in MEMORY_HOOKS:
         hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": mem, "timeout": timeout}]})
+    slim = hook_commands(f"{PLUGIN_ROOT}/scripts/slim_hook.py")["route"]
+    hooks["PostToolUse"] = [{"matcher": "Bash|Read", "hooks": [{"type": "command", "command": slim, "timeout": 15}]}]
     return {"description": "Route each subagent to a Claude model and effort chosen from its task, and keep a local "
-                           "memory of the conversation that survives compaction (Lymbix).",
+                           "memory of the conversation that survives compaction, and keep a long chat small (Lymbix).",
             "modules": ["./band.tsx"], "hooks": hooks}
 
 
 MARK = "**Model and effort (model-effort-router):**"
 CAUSES = ("worker", "environment", "task")   # --cause; "unknown" and "repeat" are set by --failure-log
-VERSION = "0.18.0"
+VERSION = "0.19.0"
 # `link` puts one more copy of the router on the machine, at a path that does not move, so that the hooks, rules and
 # skills it writes for Claude Code and the user's other AI tools can name it. Never under .claude (see shared_root).
 MACHINE_ENV = "MODEL_EFFORT_ROUTER_HOME"
@@ -5094,6 +5096,38 @@ def live_answer(cwd: pathlib.Path, cfg: Dict[str, Any], project: Optional[pathli
 
 # ---- command line --------------------------------------------------------------------------------------------
 
+def set_section(project: pathlib.Path, section: str, want: bool,
+                enabled: Callable[[Dict[str, Any]], bool]) -> Tuple[bool, List[str]]:
+    """Switch one part of Lymbix on or off in this folder, for one person: `<section>.enabled` in
+    model-router.local.json and nothing else. Gives back whether it was written and, if not, why."""
+    pc = project / PROJECT_CONFIG
+    local = pc.with_name(LOCAL_CONFIG.name)
+    try:
+        mine = rules_file(local) or {}
+        below = load_config(pc, local=False)
+    except ConfigError as e:
+        return False, [f"{e.path} is not valid JSON ({e}). Fix it or delete it, then switch again."]
+    sec = dict(mine[section]) if isinstance(mine.get(section), dict) else {}
+    if enabled(below) == want:
+        sec.pop("enabled", None)
+    else:
+        sec["enabled"] = want
+    mine = {k: v for k, v in mine.items() if k != section}
+    if sec:
+        mine[section] = sec
+    try:
+        if mine:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(local, (json.dumps(mine, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            if below.get("keep_run_data_out_of_git", True):
+                keep_out_of_git(project, [local.name])
+        elif local.exists():
+            local.unlink()
+    except OSError as e:
+        return False, [f"Could not write {local} ({e}). Nothing was switched."]
+    return True, []
+
+
 def _own_folder_on_path() -> None:
     """`python3 -I` leaves this script's folder off `sys.path`; the memory module sits beside the router."""
     here = str(pathlib.Path(__file__).resolve().parent)
@@ -5163,6 +5197,21 @@ def main(argv: List[str]) -> int:
     co.add_argument("--chat-model", default="", help="the model the chat is set to now")
     co.add_argument("--last", type=int, default=10, help="how many recorded returns to list (default 10)")
     co.add_argument("--json", action="store_true")
+    sl = sub.add_parser("slim", help="one long chat, kept small: the rules and what was done (`slim off` and `slim on` "
+                                     "switch it here, for you alone; `slim skills` lists your skills this project never uses)")
+    sl.add_argument("switch", nargs="?", choices=("on", "off", "skills"))
+    sl.add_argument("--apply", action="store_true", help="with `skills`: list them by name only in this folder")
+    sl.add_argument("--projects-dir", type=pathlib.Path,
+                    help="transcript folder; default: this folder's under ~/.claude/projects")
+    sl.add_argument("--when", choices=("start", "turn", "idle"), help="for the plugin: what to do now")
+    sl.add_argument("--note", choices=("turn", "idle"), help="for the plugin: a compaction it started is done")
+    sl.add_argument("--tokens", type=int, default=0, help="the chat's size")
+    sl.add_argument("--after", type=int, default=0, help="the chat's size right after its last compaction")
+    sl.add_argument("--expires-in", type=int, default=0, help="seconds until the prompt cache expires")
+    sl.add_argument("--hour-cache", action="store_true", help="the prompt cache is the 1-hour one")
+    sl.add_argument("--env-window", default="", help="CLAUDE_CODE_AUTO_COMPACT_WINDOW as the person set it")
+    sl.add_argument("--own-window", default="", help="autoCompactWindow in the person's settings")
+    sl.add_argument("--json", action="store_true")
     cu = sub.add_parser("currency", help="the currency money is shown in: `currency` shows it, `currency auto` or "
                                          "`currency AED` sets it (display only; numbers, prices and `report` stay US dollars)")
     cu.add_argument("value", nargs="?", help="auto, or an ISO code from the rate table (AED, EUR, INR, ...)")
@@ -5326,6 +5375,38 @@ def main(argv: List[str]) -> int:
                 chat = found[-1] if found else None
         say(lymbix_cold.command(chat, cfg, time.time(), a.chat_model, a.json, max(0, a.last)))
         return 0
+    if a.cmd == "slim":
+        sys.modules.setdefault("router", sys.modules[__name__])   # lymbix_slim uses this module, not a second copy
+        try:
+            _own_folder_on_path()
+            import lymbix_slim
+        except ImportError:
+            print("This copy of the router cannot keep chats small (that comes with the plugin).")
+            return 1
+        project = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or pathlib.Path.cwd())
+        if a.when:
+            print(json.dumps(lymbix_slim.decide(cfg, a.when, a.tokens, a.after, a.expires_in, a.hour_cache, a.env_window,
+                                                a.own_window)))
+            return 0
+        if a.note:
+            lymbix_slim.note_event(cfg, {"kind": a.note, "before": a.tokens, "after": a.after})
+            print(json.dumps({"ok": True}))
+            return 0
+        if a.switch == "skills":
+            ok, said = lymbix_slim.skills(project, a.projects_dir or projects_dir_for(project), cfg, a.apply)
+        elif a.switch:
+            ok, said = set_section(project, "slim", a.switch == "on", lymbix_slim.enabled)
+            if ok:
+                try:
+                    cfg = load_config(a.config)
+                except ValueError:
+                    pass
+                said = [lymbix_slim.word(lymbix_slim.rules(cfg), "switched_" + a.switch)]
+        else:
+            say(lymbix_slim.command(cfg, a.json))
+            return 0
+        say(json.dumps({"ok": ok, "on": lymbix_slim.enabled(cfg), "lines": said}) if a.json else "\n".join(said))
+        return 0 if ok else 1
     if a.cmd == "currency":
         ok, said, problem = True, "", ""
         if a.value:

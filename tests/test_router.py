@@ -1655,14 +1655,14 @@ def main() -> int:
                   for name, text in no_keys.items()}
     words_banned = {name: [w for w in ("sonnet", "opus", "haiku", "fable") if w in text.lower()]
                     + [w for w in ("_usd", "toFixed") if w in text] for name, text in band_files.items()}
-    check(hj.get("modules") == ["./band.tsx"] and set(hj["hooks"]) == {"PreToolUse", "SessionStart"} | {e for e, _ in router.MEMORY_HOOKS}
+    check(hj.get("modules") == ["./band.tsx"] and set(hj["hooks"]) == {"PreToolUse", "PostToolUse", "SessionStart"} | {e for e, _ in router.MEMORY_HOOKS}
           and "band.tsx" in band_files
           and {"routing", "live", "status", "report", "link"} <= cmd_names
-          and set().union(*cmds_named.values()) <= {"routing", "live", "currency", "plan", "value", "memory"} and any("routing" in v for v in cmds_named.values())
+          and set().union(*cmds_named.values()) <= {"routing", "live", "currency", "plan", "value", "memory", "slim"} and any("routing" in v for v in cmds_named.values())
           and any("scripts/router.py" in text for text in band_files.values())
           and not any("route_agent" in text for text in band_files.values())
           and not any(words_banned.values()) and CFG["band"]["show"] == "row",
-          "hooks.json names the band module beside the two command hooks; the module's files ask only `routing`, `live` and the memory switch, and "
+          "hooks.json names the band module beside the two command hooks; the module's files ask only `routing`, `live`, `slim` and the memory switch, and "
           "hold no model name, no dollar field and no number formatting",
           ({k: sorted(v) for k, v in cmds_named.items()}, {k: v for k, v in words_banned.items() if v}))
 
