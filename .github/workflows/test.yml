@@ -12,6 +12,10 @@ jobs:
         include:
           - os: ubuntu-22.04
             python: "3.9"
+        # macOS on 3.13 is left out: GitHub cancelled its job after 15 minutes without a machine, twice.
+        exclude:
+          - os: macos-latest
+            python: "3.13"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
